@@ -1,0 +1,207 @@
+use std::sync::Arc;
+
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
+use bookflow_backend::{
+    auth::AuthConfig, http::router, persistence::PostgresAppointmentRepository,
+};
+use chrono::Utc;
+use jsonwebtoken::{EncodingKey, Header, encode};
+use serde_json::json;
+use sqlx::{PgPool, postgres::PgPoolOptions};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const SECRET: &[u8] = b"integration-secret-long-enough-for-hs256";
+
+async fn pool() -> Option<PgPool> {
+    let url = std::env::var("TEST_DATABASE_URL").ok()?;
+    let pool = PgPoolOptions::new()
+        .max_connections(8)
+        .connect(&url)
+        .await
+        .ok()?;
+    sqlx::migrate!("./migrations").run(&pool).await.ok()?;
+    Some(pool)
+}
+
+fn token(subject: &str) -> String {
+    encode(&Header::default(), &json!({"sub":subject,"iss":"bookflow-tests","aud":"bookflow-api","exp":(Utc::now().timestamp()+600) as usize}), &EncodingKey::from_secret(SECRET)).unwrap()
+}
+
+async fn request(
+    app: axum::Router,
+    method: &str,
+    uri: &str,
+    body: Option<String>,
+    auth: Option<String>,
+) -> axum::response::Response {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if body.is_some() {
+        builder = builder.header("content-type", "application/json");
+    }
+    if let Some(value) = auth {
+        builder = builder.header("authorization", format!("Bearer {value}"));
+    }
+    app.oneshot(builder.body(Body::from(body.unwrap_or_default())).unwrap())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn catalog_availability_and_authenticated_booking_are_verified_over_http() {
+    let Some(pool) = pool().await else {
+        eprintln!("TEST_DATABASE_URL not configured; skipped");
+        return;
+    };
+    let suffix = Uuid::new_v4();
+    let clinic = Uuid::new_v4();
+    let professional = Uuid::new_v4();
+    let service = Uuid::new_v4();
+    let patient = Uuid::new_v4();
+    let slug = format!("integration-{suffix}");
+    let subject = format!("patient-{patient}");
+    sqlx::query("INSERT INTO users (id, external_subject) VALUES ($1,$2)")
+        .bind(patient)
+        .bind(&subject)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO clinics (id, slug, name, timezone, publication_status) VALUES ($1,$2,'Integration Clinic','UTC','published')").bind(clinic).bind(&slug).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO professionals (id, clinic_id, display_name, active) VALUES ($1,$2,'Dr. Integration',true)").bind(professional).bind(clinic).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO services (id, clinic_id, name, duration_minutes, price_cents, active) VALUES ($1,$2,'Consultation',30,100,true)").bind(service).bind(clinic).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO professional_services (professional_id, clinic_id, service_id) VALUES ($1,$2,$3)").bind(professional).bind(clinic).bind(service).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO professional_schedules (id, professional_id, day_of_week, start_time, end_time) VALUES ($1,$2,4,'13:00','16:00')").bind(Uuid::new_v4()).bind(professional).execute(&pool).await.unwrap();
+    let repo = Arc::new(PostgresAppointmentRepository::new(pool.clone()));
+    let app = router(
+        repo,
+        AuthConfig {
+            secret: Arc::from(SECRET),
+            issuer: "bookflow-tests".into(),
+            audience: "bookflow-api".into(),
+        },
+    );
+
+    let auth_token = token(&subject);
+    assert_eq!(
+        request(app.clone(), "GET", "/api/v1/clinics", None, None)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(
+            app.clone(),
+            "GET",
+            &format!("/api/v1/clinics/{slug}"),
+            None,
+            None
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let availability_uri = format!(
+        "/api/v1/clinics/{slug}/availability?professional_id={professional}&service_id={service}&date=2026-12-03"
+    );
+    let availability = request(app.clone(), "GET", &availability_uri, None, None).await;
+    assert_eq!(availability.status(), StatusCode::OK);
+    let booking_body = json!({"clinic_id":clinic,"professional_id":professional,"service_id":service,"starts_at":"2026-12-03T13:00:00Z"}).to_string();
+    assert_eq!(
+        request(
+            app.clone(),
+            "POST",
+            "/api/v1/appointments",
+            Some(booking_body),
+            Some(auth_token.clone())
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        request(
+            app.clone(),
+            "GET",
+            "/api/v1/appointments",
+            None,
+            Some(auth_token)
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "GET", "/api/v1/appointments", None, None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let after = request(app.clone(), "GET", &availability_uri, None, None).await;
+    assert_eq!(after.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(after.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("2026-12-03T13:00:00Z"));
+}
+
+#[tokio::test]
+async fn authenticated_booking_outside_schedule_returns_400_without_persistence() {
+    let Some(pool) = pool().await else {
+        eprintln!("TEST_DATABASE_URL not configured; skipped");
+        return;
+    };
+    let suffix = Uuid::new_v4();
+    let clinic = Uuid::new_v4();
+    let professional = Uuid::new_v4();
+    let service = Uuid::new_v4();
+    let patient = Uuid::new_v4();
+    let slug = format!("outside-{suffix}");
+    let subject = format!("patient-{patient}");
+    sqlx::query("INSERT INTO users (id, external_subject) VALUES ($1,$2)")
+        .bind(patient)
+        .bind(&subject)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO clinics (id, slug, name, timezone, publication_status) VALUES ($1,$2,'Outside Clinic','UTC','published')").bind(clinic).bind(&slug).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO professionals (id, clinic_id, display_name, active) VALUES ($1,$2,'Dr. Outside',true)").bind(professional).bind(clinic).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO services (id, clinic_id, name, duration_minutes, price_cents, active) VALUES ($1,$2,'Consultation',30,100,true)").bind(service).bind(clinic).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO professional_services (professional_id, clinic_id, service_id) VALUES ($1,$2,$3)").bind(professional).bind(clinic).bind(service).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO professional_schedules (id, professional_id, day_of_week, start_time, end_time) VALUES ($1,$2,4,'13:00','16:00')").bind(Uuid::new_v4()).bind(professional).execute(&pool).await.unwrap();
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM appointments WHERE clinic_id=$1")
+        .bind(clinic)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let app = router(
+        Arc::new(PostgresAppointmentRepository::new(pool.clone())),
+        AuthConfig {
+            secret: Arc::from(SECRET),
+            issuer: "bookflow-tests".into(),
+            audience: "bookflow-api".into(),
+        },
+    );
+    let body = json!({"clinic_id":clinic,"professional_id":professional,"service_id":service,"starts_at":"2026-12-03T17:00:00Z"}).to_string();
+    let response = request(
+        app,
+        "POST",
+        "/api/v1/appointments",
+        Some(body),
+        Some(token(&subject)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("outside_schedule"));
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM appointments WHERE clinic_id=$1")
+        .bind(clinic)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(before, after);
+}

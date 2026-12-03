@@ -1,0 +1,348 @@
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+};
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode},
+};
+use bookflow_backend::{
+    application::AppointmentRepository,
+    auth::AuthConfig,
+    domain::{
+        Appointment, AppointmentStatus, Availability, BookingRequest, ClinicDetail, ClinicSummary,
+        DomainError,
+    },
+    http::router,
+};
+use chrono::{Duration, Utc};
+use jsonwebtoken::{EncodingKey, Header, encode};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const SECRET: &[u8] = b"test-secret-that-is-long-enough-for-hs256";
+const ISSUER: &str = "bookflow-tests";
+const AUDIENCE: &str = "bookflow-api";
+
+fn token(sub: Option<&str>, issuer: &str, audience: &str, exp: usize) -> String {
+    let claims = serde_json::json!({"sub": sub, "iss": issuer, "aud": audience, "exp": exp});
+    encode(
+        &Header::default(),
+        &claims,
+        &EncodingKey::from_secret(SECRET),
+    )
+    .unwrap()
+}
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Conflict,
+    Internal,
+}
+
+#[derive(Clone)]
+struct FakeRepo {
+    user: Option<Uuid>,
+    mode: Option<Mode>,
+    captured: Arc<Mutex<Option<Uuid>>>,
+}
+impl AppointmentRepository for FakeRepo {
+    fn list_appointments_for_user<'a>(
+        &'a self,
+        _: Uuid,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Appointment>, DomainError>> + Send + 'a>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+    fn list_clinics<'a>(
+        &'a self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ClinicSummary>, DomainError>> + Send + 'a>> {
+        Box::pin(async {
+            Ok(vec![ClinicSummary {
+                id: Uuid::nil(),
+                slug: "demo".into(),
+                name: "Demo".into(),
+                timezone: "UTC".into(),
+            }])
+        })
+    }
+    fn clinic_detail<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<ClinicDetail, DomainError>> + Send + 'a>> {
+        Box::pin(async {
+            Ok(ClinicDetail {
+                summary: ClinicSummary {
+                    id: Uuid::nil(),
+                    slug: "demo".into(),
+                    name: "Demo".into(),
+                    timezone: "UTC".into(),
+                },
+                professionals: vec![],
+                services: vec![],
+            })
+        })
+    }
+    fn availability<'a>(
+        &'a self,
+        _: &'a str,
+        professional_id: Uuid,
+        service_id: Uuid,
+        date: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Availability, DomainError>> + Send + 'a>> {
+        Box::pin(async move {
+            Ok(Availability {
+                clinic_id: Uuid::nil(),
+                timezone: "UTC".into(),
+                professional_id,
+                service_id,
+                date: date.into(),
+                duration_minutes: 30,
+                slots: vec![],
+            })
+        })
+    }
+    fn find_user_id_by_external_subject<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Uuid>, DomainError>> + Send + 'a>> {
+        let v = self.user;
+        Box::pin(async move { Ok(v) })
+    }
+    fn service_duration_and_offering<'a>(
+        &'a self,
+        _: &'a BookingRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<i32>, DomainError>> + Send + 'a>> {
+        let e = self.mode.and_then(|e| match e {
+            Mode::Conflict => None,
+            Mode::Internal => Some(DomainError::Internal),
+        });
+        Box::pin(async move {
+            if let Some(e) = e {
+                Err(e)
+            } else {
+                Ok(Some(30))
+            }
+        })
+    }
+    fn create<'a>(
+        &'a self,
+        request: BookingRequest,
+        ends_at: chrono::DateTime<Utc>,
+    ) -> Pin<Box<dyn Future<Output = Result<Appointment, DomainError>> + Send + 'a>> {
+        let mode = self.mode.map(|e| match e {
+            Mode::Conflict => DomainError::AppointmentConflict,
+            Mode::Internal => DomainError::Internal,
+        });
+        let c = self.captured.clone();
+        Box::pin(async move {
+            if let Some(e) = mode {
+                return Err(e);
+            }
+            *c.lock().unwrap() = Some(request.patient_id);
+            Ok(Appointment {
+                id: Uuid::new_v4(),
+                clinic_id: request.clinic_id,
+                patient_id: request.patient_id,
+                professional_id: request.professional_id,
+                service_id: request.service_id,
+                starts_at: request.starts_at,
+                ends_at,
+                status: AppointmentStatus::Confirmed,
+            })
+        })
+    }
+}
+
+fn app(repo: FakeRepo) -> Router {
+    router(
+        Arc::new(repo),
+        AuthConfig {
+            secret: Arc::from(SECRET),
+            issuer: ISSUER.into(),
+            audience: AUDIENCE.into(),
+        },
+    )
+}
+fn body() -> String {
+    serde_json::json!({"clinic_id":Uuid::new_v4(),"professional_id":Uuid::new_v4(),"service_id":Uuid::new_v4(),"starts_at":"2026-12-03T14:00:00Z"}).to_string()
+}
+
+#[tokio::test]
+async fn public_catalog_routes_use_the_real_router() {
+    let repo = FakeRepo {
+        user: None,
+        mode: None,
+        captured: Arc::new(Mutex::new(None)),
+    };
+    let response = app(repo.clone())
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/clinics")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = app(repo).oneshot(Request::builder().uri("/api/v1/clinics/demo/availability?professional_id=00000000-0000-0000-0000-000000000001&service_id=00000000-0000-0000-0000-000000000002&date=2026-12-03").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+async fn call(app: Router, auth: Option<String>, payload: String) -> StatusCode {
+    let mut b = Request::builder()
+        .method("POST")
+        .uri("/api/v1/appointments")
+        .header("content-type", "application/json");
+    if let Some(t) = auth {
+        b = b.header("authorization", format!("Bearer {t}"));
+    }
+    app.oneshot(b.body(Body::from(payload)).unwrap())
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn authentication_and_booking_contract() {
+    let uid = Uuid::new_v4();
+    let repo = FakeRepo {
+        user: Some(uid),
+        mode: None,
+        captured: Arc::new(Mutex::new(None)),
+    };
+    let valid = token(
+        Some("patient-1"),
+        ISSUER,
+        AUDIENCE,
+        (Utc::now() + Duration::minutes(5)).timestamp() as usize,
+    );
+    assert_eq!(
+        call(app(repo.clone()), Some(valid), body()).await,
+        StatusCode::CREATED
+    );
+    assert_eq!(*repo.captured.lock().unwrap(), Some(uid));
+    assert_eq!(
+        call(app(repo.clone()), None, body()).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let bad = token(
+        Some("patient-1"),
+        ISSUER,
+        AUDIENCE,
+        (Utc::now() + Duration::minutes(5)).timestamp() as usize,
+    ) + "x";
+    assert_eq!(
+        call(app(repo.clone()), Some(bad), body()).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            app(repo.clone()),
+            Some(token(Some("patient-1"), ISSUER, AUDIENCE, 1)),
+            body()
+        )
+        .await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            app(repo.clone()),
+            Some(token(Some("patient-1"), "wrong", AUDIENCE, 9999999999)),
+            body()
+        )
+        .await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            app(repo.clone()),
+            Some(token(Some("patient-1"), ISSUER, "wrong", 9999999999)),
+            body()
+        )
+        .await,
+        StatusCode::UNAUTHORIZED
+    );
+    let missing_claim = encode(
+        &Header::default(),
+        &serde_json::json!({"iss":ISSUER,"aud":AUDIENCE,"exp":9999999999usize}),
+        &EncodingKey::from_secret(SECRET),
+    )
+    .unwrap();
+    assert_eq!(
+        call(app(repo.clone()), Some(missing_claim), body()).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(app(repo.clone()), Some("x".repeat(9000)), body()).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            app(FakeRepo {
+                user: None,
+                ..repo.clone()
+            }),
+            Some(token(Some("missing"), ISSUER, AUDIENCE, 9999999999)),
+            body()
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            app(repo.clone()),
+            Some(token(Some("patient-1"), ISSUER, AUDIENCE, 9999999999)),
+            "not-json".into()
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+    let spoof=serde_json::json!({"clinic_id":Uuid::new_v4(),"professional_id":Uuid::new_v4(),"service_id":Uuid::new_v4(),"starts_at":"2026-12-03T14:00:00Z","patient_id":Uuid::new_v4()}).to_string();
+    assert_eq!(
+        call(
+            app(repo),
+            Some(token(Some("patient-1"), ISSUER, AUDIENCE, 9999999999)),
+            spoof
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn service_conflict_and_internal_errors_are_mapped() {
+    let base = FakeRepo {
+        user: Some(Uuid::new_v4()),
+        mode: Some(Mode::Conflict),
+        captured: Arc::new(Mutex::new(None)),
+    };
+    let t = token(Some("p"), ISSUER, AUDIENCE, 9999999999);
+    assert_eq!(
+        call(app(base), Some(t.clone()), body()).await,
+        StatusCode::CONFLICT
+    );
+    let internal = FakeRepo {
+        user: Some(Uuid::new_v4()),
+        mode: Some(Mode::Internal),
+        captured: Arc::new(Mutex::new(None)),
+    };
+    let r = app(internal)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/appointments")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {t}"))
+                .body(Body::from(body()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = axum::body::to_bytes(r.into_body(), 1024 * 16)
+        .await
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("Internal"));
+}

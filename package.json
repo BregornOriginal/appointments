@@ -1,0 +1,12 @@
+{
+  "name": "bookflow",
+  "private": true,
+  "scripts": {
+    "quality:format": "npm --prefix frontend run quality:format && docker compose --profile tools run --rm backend-quality format",
+    "quality:lint": "npm --prefix frontend run quality:lint && docker compose --profile tools run --rm backend-quality lint",
+    "quality:security": "npm --prefix frontend run quality:security && docker compose --profile tools run --rm backend-quality security",
+    "quality:test": "npm --prefix frontend run quality:test && docker compose --profile tools run --rm backend-quality test",
+    "quality:coverage": "npm --prefix frontend run quality:coverage && docker compose --profile tools run --rm backend-quality coverage",
+    "quality:all": "npm run quality:format && npm run quality:lint && npm run quality:security && npm run quality:test && npm run quality:coverage"
+  }
+}

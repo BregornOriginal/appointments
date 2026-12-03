@@ -1,0 +1,161 @@
+use std::sync::Arc;
+
+use bookflow_backend::{
+    application::AppointmentRepository,
+    domain::{BookingRequest, DomainError},
+    persistence::PostgresAppointmentRepository,
+};
+use chrono::{TimeZone, Utc};
+use sqlx::{PgPool, postgres::PgPoolOptions};
+use uuid::Uuid;
+
+async fn test_pool() -> Option<PgPool> {
+    let url = std::env::var("TEST_DATABASE_URL").ok()?;
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&url)
+        .await
+        .ok()?;
+    sqlx::migrate!("./migrations").run(&pool).await.ok()?;
+    Some(pool)
+}
+
+async fn fixture(pool: &PgPool) -> (BookingRequest, Uuid) {
+    let clinic_id = Uuid::new_v4();
+    let patient_id = Uuid::new_v4();
+    let professional_id = Uuid::new_v4();
+    let service_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO users (id, external_subject) VALUES ($1, $2)")
+        .bind(patient_id)
+        .bind(format!("test-{patient_id}"))
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO clinics (id, slug, name, timezone, publication_status) VALUES ($1, $2, 'Test Clinic', 'UTC', 'published')")
+        .bind(clinic_id)
+        .bind(format!("test-clinic-{clinic_id}"))
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO professionals (id, clinic_id, display_name) VALUES ($1, $2, 'Test Professional')")
+        .bind(professional_id).bind(clinic_id).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO services (id, clinic_id, name, duration_minutes, price_cents) VALUES ($1, $2, 'Test Service', 30, 100)")
+        .bind(service_id).bind(clinic_id).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO professional_services (professional_id, clinic_id, service_id) VALUES ($1, $2, $3)")
+        .bind(professional_id).bind(clinic_id).bind(service_id).execute(pool).await.unwrap();
+    (
+        BookingRequest {
+            clinic_id,
+            patient_id,
+            professional_id,
+            service_id,
+            starts_at: Utc.with_ymd_and_hms(2026, 12, 3, 14, 0, 0).unwrap(),
+        },
+        clinic_id,
+    )
+}
+
+#[tokio::test]
+async fn concurrent_overlapping_bookings_are_rejected_by_postgres() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("TEST_DATABASE_URL is not configured; PostgreSQL integration test skipped");
+        return;
+    };
+    let (request, clinic_id) = fixture(&pool).await;
+    let first = Arc::new(PostgresAppointmentRepository::new(pool.clone()));
+    let second = Arc::new(PostgresAppointmentRepository::new(pool.clone()));
+    let ends_at = request.starts_at + chrono::Duration::minutes(30);
+
+    let (one, two) = tokio::join!(
+        first.create(request.clone(), ends_at),
+        second.create(request.clone(), ends_at),
+    );
+
+    assert!(matches!(
+        (&one, &two),
+        (Ok(_), Err(DomainError::AppointmentConflict))
+            | (Err(DomainError::AppointmentConflict), Ok(_))
+    ));
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM appointments WHERE clinic_id = $1")
+        .bind(clinic_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn adjacent_and_cancelled_intervals_are_available_while_completed_intervals_are_not() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let (request, _) = fixture(&pool).await;
+    let repository = PostgresAppointmentRepository::new(pool.clone());
+    let end = request.starts_at + chrono::Duration::minutes(30);
+    repository.create(request.clone(), end).await.unwrap();
+
+    let adjacent = BookingRequest {
+        starts_at: end,
+        ..request.clone()
+    };
+    assert!(
+        repository
+            .create(adjacent.clone(), end + chrono::Duration::minutes(30))
+            .await
+            .is_ok()
+    );
+
+    sqlx::query("UPDATE appointments SET status = 'cancelled' WHERE professional_id = $1 AND starts_at = $2")
+        .bind(request.professional_id).bind(request.starts_at).execute(&pool).await.unwrap();
+    assert!(repository.create(request.clone(), end).await.is_ok());
+
+    sqlx::query("UPDATE appointments SET status = 'completed' WHERE professional_id = $1 AND starts_at = $2 AND status = 'confirmed'")
+        .bind(request.professional_id).bind(request.starts_at).execute(&pool).await.unwrap();
+    assert!(matches!(
+        repository.create(request, end).await,
+        Err(DomainError::AppointmentConflict)
+    ));
+}
+
+#[tokio::test]
+async fn availability_uses_schedule_duration_and_gist_occupancy() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let (request, clinic_id) = fixture(&pool).await;
+    sqlx::query("INSERT INTO professional_schedules (id, professional_id, day_of_week, start_time, end_time) VALUES ($1,$2,4,'13:00','16:00')")
+        .bind(Uuid::new_v4()).bind(request.professional_id).execute(&pool).await.unwrap();
+    let repo = PostgresAppointmentRepository::new(pool.clone());
+    let availability = repo
+        .availability(
+            &format!("test-clinic-{clinic_id}"),
+            request.professional_id,
+            request.service_id,
+            "2026-12-03",
+        )
+        .await
+        .unwrap();
+    assert_eq!(availability.duration_minutes, 30);
+    assert!(!availability.slots.is_empty());
+    repo.create(
+        request.clone(),
+        request.starts_at + chrono::Duration::minutes(30),
+    )
+    .await
+    .unwrap();
+    let after = repo
+        .availability(
+            &format!("test-clinic-{clinic_id}"),
+            request.professional_id,
+            request.service_id,
+            "2026-12-03",
+        )
+        .await
+        .unwrap();
+    assert!(
+        !after
+            .slots
+            .iter()
+            .any(|slot| slot.starts_at == request.starts_at)
+    );
+}

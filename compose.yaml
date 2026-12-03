@@ -1,0 +1,59 @@
+services:
+  database:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-bookflow}
+      POSTGRES_USER: ${POSTGRES_USER:-bookflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bookflow}
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [bookflow]
+  backend:
+    build:
+      context: ./backend
+      target: runtime
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-bookflow}:${POSTGRES_PASSWORD:-bookflow}@database:5432/${POSTGRES_DB:-bookflow}
+      BIND_ADDRESS: 0.0.0.0:8080
+      BOOKFLOW_AUTH_SECRET: ${BOOKFLOW_AUTH_SECRET:?Set BOOKFLOW_AUTH_SECRET externally}
+      BOOKFLOW_AUTH_ISSUER: ${BOOKFLOW_AUTH_ISSUER:-bookflow-demo}
+      BOOKFLOW_AUTH_AUDIENCE: ${BOOKFLOW_AUTH_AUDIENCE:-bookflow-api}
+      BOOKFLOW_AUTH_TTL_SECONDS: ${BOOKFLOW_AUTH_TTL_SECONDS:-3600}
+    depends_on:
+      database: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks: [bookflow]
+  frontend:
+    build: ./frontend
+    depends_on:
+      backend: { condition: service_healthy }
+    ports: ["127.0.0.1:8081:8080"]
+    networks: [bookflow, edge]
+  backend-quality:
+    build:
+      context: ./backend
+      target: quality
+    working_dir: /workspace
+    volumes:
+      - ./backend:/workspace
+      - cargo_registry:/usr/local/cargo/registry
+      - cargo_git:/usr/local/cargo/git
+    profiles: [tools]
+    entrypoint: ["/usr/local/bin/quality"]
+networks:
+  bookflow:
+    internal: true
+  edge:
+    driver: bridge
+volumes:
+  postgres_data:
+  cargo_registry:
+  cargo_git:

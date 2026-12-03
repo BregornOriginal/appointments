@@ -1,0 +1,40 @@
+{
+  "name": "bookflow-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "quality:format": "prettier --check .",
+    "quality:format:write": "prettier --write .",
+    "quality:lint": "eslint .",
+    "quality:security": "npm audit --audit-level=high",
+    "quality:test": "jest --runInBand",
+    "quality:coverage": "jest --coverage --runInBand"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "latest",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "vite": "latest"
+  },
+  "devDependencies": {
+    "@eslint/js": "latest",
+    "@types/jest": "latest",
+    "@types/react": "latest",
+    "@types/react-dom": "latest",
+    "autoprefixer": "latest",
+    "eslint": "latest",
+    "eslint-plugin-react-hooks": "latest",
+    "globals": "latest",
+    "jest": "latest",
+    "jest-environment-jsdom": "latest",
+    "postcss": "latest",
+    "prettier": "latest",
+    "tailwindcss": "3.4.17",
+    "ts-jest": "latest",
+    "typescript": "latest",
+    "typescript-eslint": "latest"
+  }
+}
