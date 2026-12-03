@@ -356,12 +356,8 @@ async fn rejects_jwt_signed_with_algorithm_other_than_hs256() {
         "exp": 9999999999usize
     });
     let header = Header::new(Algorithm::HS384);
-    let alternative_algorithm_token = encode(
-        &header,
-        &claims,
-        &EncodingKey::from_secret(SECRET),
-    )
-    .unwrap();
+    let alternative_algorithm_token =
+        encode(&header, &claims, &EncodingKey::from_secret(SECRET)).unwrap();
     let repo = FakeRepo {
         user: Some(Uuid::new_v4()),
         mode: None,
