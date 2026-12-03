@@ -1,0 +1,8 @@
+[advisories]
+# RA-001: SQLite dependency not observed in release compilation.
+# RA-002: RSA dependency not observed in release compilation.
+# Review by: 2027-01-02.
+ignore = [
+    "RUSTSEC-2026-0459",
+    "RUSTSEC-2023-0071",
+]
