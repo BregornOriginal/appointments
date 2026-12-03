@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use bookflow_backend::{
-    application::AppointmentRepository,
+    application::{AppointmentRepository, book},
     domain::{BookingRequest, DomainError},
     persistence::PostgresAppointmentRepository,
 };
@@ -158,4 +158,46 @@ async fn availability_uses_schedule_duration_and_gist_occupancy() {
             .iter()
             .any(|slot| slot.starts_at == request.starts_at)
     );
+}
+
+#[tokio::test]
+async fn booking_rejects_inactive_resources_and_crossing_local_midnight() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let (request, clinic_id) = fixture(&pool).await;
+    sqlx::query("INSERT INTO professional_schedules (id, professional_id, day_of_week, start_time, end_time) VALUES ($1,$2,4,'23:30','23:59')")
+        .bind(Uuid::new_v4()).bind(request.professional_id).execute(&pool).await.unwrap();
+    let repo = PostgresAppointmentRepository::new(pool.clone());
+    let crossing = BookingRequest {
+        starts_at: Utc.with_ymd_and_hms(2026, 12, 3, 23, 45, 0).unwrap(),
+        ..request.clone()
+    };
+    assert!(matches!(
+        book(&repo, crossing).await,
+        Err(DomainError::OutsideSchedule)
+    ));
+    sqlx::query("UPDATE professionals SET active = false WHERE id = $1")
+        .bind(request.professional_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        book(&repo, request.clone()).await,
+        Err(DomainError::NotFound)
+    ));
+    sqlx::query("UPDATE professionals SET active = true WHERE id = $1")
+        .bind(request.professional_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE clinics SET publication_status = 'draft' WHERE id = $1")
+        .bind(clinic_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        book(&repo, request).await,
+        Err(DomainError::NotFound)
+    ));
 }

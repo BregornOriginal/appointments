@@ -205,3 +205,86 @@ async fn authenticated_booking_outside_schedule_returns_400_without_persistence(
         .unwrap();
     assert_eq!(before, after);
 }
+
+#[tokio::test]
+async fn inactive_service_and_schedule_boundary_are_rejected_without_persistence() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let clinic = Uuid::new_v4();
+    let professional = Uuid::new_v4();
+    let service = Uuid::new_v4();
+    let patient = Uuid::new_v4();
+    let slug = format!("regression-{}", Uuid::new_v4());
+    let subject = format!("patient-{patient}");
+    sqlx::query("INSERT INTO users (id, external_subject) VALUES ($1,$2)")
+        .bind(patient)
+        .bind(&subject)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO clinics (id, slug, name, timezone, publication_status) VALUES ($1,$2,'Regression Clinic','UTC','published')").bind(clinic).bind(&slug).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO professionals (id, clinic_id, display_name, active) VALUES ($1,$2,'Regression Professional',true)").bind(professional).bind(clinic).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO services (id, clinic_id, name, duration_minutes, price_cents, active) VALUES ($1,$2,'Regression Service',30,100,false)").bind(service).bind(clinic).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO professional_services (professional_id, clinic_id, service_id) VALUES ($1,$2,$3)").bind(professional).bind(clinic).bind(service).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO professional_schedules (id, professional_id, day_of_week, start_time, end_time) VALUES ($1,$2,4,'13:00','16:00')").bind(Uuid::new_v4()).bind(professional).execute(&pool).await.unwrap();
+    let app = router(
+        Arc::new(PostgresAppointmentRepository::new(pool.clone())),
+        AuthConfig {
+            secret: Arc::from(SECRET),
+            issuer: "bookflow-tests".into(),
+            audience: "bookflow-api".into(),
+        },
+    );
+    let auth = token(&subject);
+    let body = |start: &str| {
+        json!({"clinic_id":clinic,"professional_id":professional,"service_id":service,"starts_at":start}).to_string()
+    };
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM appointments WHERE clinic_id=$1")
+        .bind(clinic)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let inactive = request(
+        app.clone(),
+        "POST",
+        "/api/v1/appointments",
+        Some(body("2026-12-03T14:00:00Z")),
+        Some(auth.clone()),
+    )
+    .await;
+    assert_eq!(inactive.status(), StatusCode::NOT_FOUND);
+    sqlx::query("UPDATE services SET active = true WHERE id=$1")
+        .bind(service)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let exceeding = request(
+        app.clone(),
+        "POST",
+        "/api/v1/appointments",
+        Some(body("2026-12-03T15:45:00Z")),
+        Some(auth.clone()),
+    )
+    .await;
+    assert_eq!(exceeding.status(), StatusCode::BAD_REQUEST);
+    let bytes = axum::body::to_bytes(exceeding.into_body(), 16 * 1024)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("outside_schedule"));
+    let exact = request(
+        app,
+        "POST",
+        "/api/v1/appointments",
+        Some(body("2026-12-03T15:30:00Z")),
+        Some(auth),
+    )
+    .await;
+    assert_eq!(exact.status(), StatusCode::CREATED);
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM appointments WHERE clinic_id=$1")
+        .bind(clinic)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(after - before, 1);
+}

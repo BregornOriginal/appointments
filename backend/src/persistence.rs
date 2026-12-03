@@ -175,19 +175,38 @@ impl AppointmentRepository for PostgresAppointmentRepository {
         request: &'a BookingRequest,
     ) -> Pin<Box<dyn Future<Output = Result<Option<i32>, DomainError>> + Send + 'a>> {
         Box::pin(async move {
-            let professional = sqlx::query("SELECT clinic_id FROM professionals WHERE id = $1")
-                .bind(request.professional_id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|_| DomainError::Internal)?
-                .ok_or(DomainError::NotFound)?;
-            let service =
-                sqlx::query("SELECT clinic_id, duration_minutes FROM services WHERE id = $1")
-                    .bind(request.service_id)
+            let published = sqlx::query_scalar::<_, bool>(
+                "SELECT publication_status = 'published' FROM clinics WHERE id = $1",
+            )
+            .bind(request.clinic_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|_| DomainError::Internal)?
+            .ok_or(DomainError::NotFound)?;
+            if !published {
+                return Err(DomainError::NotFound);
+            }
+            let professional =
+                sqlx::query("SELECT clinic_id, active FROM professionals WHERE id = $1")
+                    .bind(request.professional_id)
                     .fetch_optional(&self.pool)
                     .await
                     .map_err(|_| DomainError::Internal)?
                     .ok_or(DomainError::NotFound)?;
+            if !professional.get::<bool, _>("active") {
+                return Err(DomainError::NotFound);
+            }
+            let service = sqlx::query(
+                "SELECT clinic_id, duration_minutes, active FROM services WHERE id = $1",
+            )
+            .bind(request.service_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|_| DomainError::Internal)?
+            .ok_or(DomainError::NotFound)?;
+            if !service.get::<bool, _>("active") {
+                return Err(DomainError::NotFound);
+            }
             let professional_clinic: Uuid = professional.get("clinic_id");
             let service_clinic: Uuid = service.get("clinic_id");
             if professional_clinic != request.clinic_id || service_clinic != request.clinic_id {
@@ -200,7 +219,7 @@ impl AppointmentRepository for PostgresAppointmentRepository {
                 return Ok(None);
             }
             let duration: i32 = service.get("duration_minutes");
-            let in_schedule = sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM professional_schedules ps JOIN clinics c ON c.id = $1 WHERE ps.professional_id = $2 AND ps.day_of_week = EXTRACT(DOW FROM ($3 AT TIME ZONE c.timezone))::int AND ps.start_time <= ($3 AT TIME ZONE c.timezone)::time AND ps.end_time >= (($3 + ($4 || ' minutes')::interval) AT TIME ZONE c.timezone)::time)")
+            let in_schedule = sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM professional_schedules ps JOIN clinics c ON c.id = $1 WHERE ps.professional_id = $2 AND (($3 AT TIME ZONE c.timezone)::date = (($3 + ($4 || ' minutes')::interval) AT TIME ZONE c.timezone)::date) AND ps.day_of_week = EXTRACT(DOW FROM ($3 AT TIME ZONE c.timezone))::int AND ps.start_time <= ($3 AT TIME ZONE c.timezone)::time AND ps.end_time >= (($3 + ($4 || ' minutes')::interval) AT TIME ZONE c.timezone)::time)")
                 .bind(request.clinic_id).bind(request.professional_id).bind(request.starts_at).bind(duration).fetch_one(&self.pool).await.map_err(|_| DomainError::Internal)?;
             if !in_schedule {
                 return Err(DomainError::OutsideSchedule);

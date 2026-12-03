@@ -40,7 +40,7 @@ services:
   backend-quality:
     build:
       context: ./backend
-      target: quality
+      target: application-quality
     working_dir: /workspace
     volumes:
       - ./backend:/workspace

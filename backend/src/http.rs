@@ -100,7 +100,7 @@ async fn create_appointment(
         .find_user_id_by_external_subject(&patient.external_subject)
         .await
         .map_err(ApiError)?
-        .ok_or_else(|| ApiError(crate::domain::DomainError::Forbidden))?;
+        .ok_or(ApiError(crate::domain::DomainError::Forbidden))?;
     let booking = BookingRequest {
         clinic_id: payload.clinic_id,
         patient_id,
@@ -120,7 +120,7 @@ async fn list_appointments(
         .find_user_id_by_external_subject(&patient.external_subject)
         .await
         .map_err(ApiError)?
-        .ok_or_else(|| ApiError(crate::domain::DomainError::Forbidden))?;
+        .ok_or(ApiError(crate::domain::DomainError::Forbidden))?;
     repository
         .list_appointments_for_user(patient_id)
         .await
