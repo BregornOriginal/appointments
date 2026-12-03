@@ -3,6 +3,11 @@ all-features = true
 
 [advisories]
 version = 2
+# RA-003: Chrono is unmaintained.
+# Review by: 2027-01-02.
+ignore = [
+    "RUSTSEC-2026-0543",
+]
 
 [licenses]
 allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0", "ISC", "Zlib"]
