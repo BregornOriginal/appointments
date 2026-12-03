@@ -9,15 +9,21 @@ use chrono::{TimeZone, Utc};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use uuid::Uuid;
 
-async fn test_pool() -> Option<PgPool> {
-    let url = std::env::var("TEST_DATABASE_URL").ok()?;
+async fn test_pool() -> PgPool {
+    let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be configured");
+
     let pool = PgPoolOptions::new()
         .max_connections(5)
         .connect(&url)
         .await
-        .ok()?;
-    sqlx::migrate!("./migrations").run(&pool).await.ok()?;
-    Some(pool)
+        .expect("PostgreSQL connection failed");
+
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .expect("PostgreSQL migrations failed");
+
+    pool
 }
 
 async fn fixture(pool: &PgPool) -> (BookingRequest, Uuid) {
@@ -57,10 +63,7 @@ async fn fixture(pool: &PgPool) -> (BookingRequest, Uuid) {
 
 #[tokio::test]
 async fn concurrent_overlapping_bookings_are_rejected_by_postgres() {
-    let Some(pool) = test_pool().await else {
-        eprintln!("TEST_DATABASE_URL is not configured; PostgreSQL integration test skipped");
-        return;
-    };
+    let pool = test_pool().await;
     let (request, clinic_id) = fixture(&pool).await;
     let first = Arc::new(PostgresAppointmentRepository::new(pool.clone()));
     let second = Arc::new(PostgresAppointmentRepository::new(pool.clone()));
@@ -86,9 +89,7 @@ async fn concurrent_overlapping_bookings_are_rejected_by_postgres() {
 
 #[tokio::test]
 async fn adjacent_and_cancelled_intervals_are_available_while_completed_intervals_are_not() {
-    let Some(pool) = test_pool().await else {
-        return;
-    };
+    let pool = test_pool().await;
     let (request, _) = fixture(&pool).await;
     let repository = PostgresAppointmentRepository::new(pool.clone());
     let end = request.starts_at + chrono::Duration::minutes(30);
@@ -119,9 +120,7 @@ async fn adjacent_and_cancelled_intervals_are_available_while_completed_interval
 
 #[tokio::test]
 async fn availability_uses_schedule_duration_and_gist_occupancy() {
-    let Some(pool) = test_pool().await else {
-        return;
-    };
+    let pool = test_pool().await;
     let (request, clinic_id) = fixture(&pool).await;
     sqlx::query("INSERT INTO professional_schedules (id, professional_id, day_of_week, start_time, end_time) VALUES ($1,$2,4,'13:00','16:00')")
         .bind(Uuid::new_v4()).bind(request.professional_id).execute(&pool).await.unwrap();
@@ -162,9 +161,7 @@ async fn availability_uses_schedule_duration_and_gist_occupancy() {
 
 #[tokio::test]
 async fn booking_rejects_inactive_resources_and_crossing_local_midnight() {
-    let Some(pool) = test_pool().await else {
-        return;
-    };
+    let pool = test_pool().await;
     let (request, clinic_id) = fixture(&pool).await;
     sqlx::query("INSERT INTO professional_schedules (id, professional_id, day_of_week, start_time, end_time) VALUES ($1,$2,4,'23:30','23:59')")
         .bind(Uuid::new_v4()).bind(request.professional_id).execute(&pool).await.unwrap();
@@ -200,4 +197,90 @@ async fn booking_rejects_inactive_resources_and_crossing_local_midnight() {
         book(&repo, request).await,
         Err(DomainError::NotFound)
     ));
+}
+
+#[tokio::test]
+async fn concurrent_bookings_for_different_professionals_succeed() {
+    let pool = test_pool().await;
+    let (first, clinic_id) = fixture(&pool).await;
+
+    let second_professional = Uuid::new_v4();
+
+    sqlx::query(
+        "INSERT INTO professionals \
+         (id, clinic_id, display_name) \
+         VALUES ($1, $2, 'Second Professional')",
+    )
+    .bind(second_professional)
+    .bind(clinic_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO professional_services \
+         (professional_id, clinic_id, service_id) \
+         VALUES ($1, $2, $3)",
+    )
+    .bind(second_professional)
+    .bind(clinic_id)
+    .bind(first.service_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let second = BookingRequest {
+        professional_id: second_professional,
+        ..first.clone()
+    };
+
+    let end = first.starts_at + chrono::Duration::minutes(30);
+    let repo = PostgresAppointmentRepository::new(pool.clone());
+
+    let (one, two) = tokio::join!(repo.create(first, end), repo.create(second, end),);
+
+    let one = one.unwrap();
+    let two = two.unwrap();
+
+    assert_ne!(one.id, two.id);
+    assert_ne!(one.professional_id, two.professional_id);
+
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM appointments WHERE clinic_id = $1")
+        .bind(clinic_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(count, 2);
+}
+
+#[tokio::test]
+async fn existing_confirmed_booking_rejects_overlapping_insert() {
+    let pool = test_pool().await;
+    let (request, clinic_id) = fixture(&pool).await;
+    let repo = PostgresAppointmentRepository::new(pool.clone());
+
+    let end = request.starts_at + chrono::Duration::minutes(30);
+
+    repo.create(request.clone(), end).await.unwrap();
+
+    let overlapping = BookingRequest {
+        starts_at: request.starts_at + chrono::Duration::minutes(15),
+        ..request
+    };
+
+    let overlapping_end = overlapping.starts_at + chrono::Duration::minutes(30);
+
+    assert!(matches!(
+        repo.create(overlapping, overlapping_end).await,
+        Err(DomainError::AppointmentConflict)
+    ));
+
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM appointments WHERE clinic_id = $1")
+        .bind(clinic_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(count, 1);
 }

@@ -233,29 +233,391 @@ impl AppointmentRepository for PostgresAppointmentRepository {
         ends_at: chrono::DateTime<chrono::Utc>,
     ) -> Pin<Box<dyn Future<Output = Result<Appointment, DomainError>> + Send + 'a>> {
         Box::pin(async move {
-            let id = Uuid::new_v4();
-            let result = sqlx::query("INSERT INTO appointments (id, clinic_id, patient_id, professional_id, service_id, starts_at, ends_at, status) VALUES ($1,$2,$3,$4,$5,$6,$7,'confirmed')")
-                .bind(id).bind(request.clinic_id).bind(request.patient_id).bind(request.professional_id).bind(request.service_id).bind(request.starts_at).bind(ends_at).execute(&self.pool).await;
-            match result {
-                Ok(_) => Ok(Appointment {
-                    id,
-                    clinic_id: request.clinic_id,
-                    patient_id: request.patient_id,
-                    professional_id: request.professional_id,
-                    service_id: request.service_id,
-                    starts_at: request.starts_at,
-                    ends_at,
-                    status: AppointmentStatus::Confirmed,
-                }),
-                Err(error) if is_exclusion_conflict(&error) => {
-                    Err(DomainError::AppointmentConflict)
-                }
-                Err(_) => Err(DomainError::Internal),
-            }
+            let appointment = Appointment {
+                id: Uuid::new_v4(),
+                clinic_id: request.clinic_id,
+                patient_id: request.patient_id,
+                professional_id: request.professional_id,
+                service_id: request.service_id,
+                starts_at: request.starts_at,
+                ends_at,
+                status: AppointmentStatus::Confirmed,
+            };
+
+            insert_with_retry(appointment, |candidate| async move {
+                sqlx::query(
+                    "INSERT INTO appointments \
+                     (id, clinic_id, patient_id, professional_id, \
+                      service_id, starts_at, ends_at, status) \
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,'confirmed')",
+                )
+                .bind(candidate.id)
+                .bind(candidate.clinic_id)
+                .bind(candidate.patient_id)
+                .bind(candidate.professional_id)
+                .bind(candidate.service_id)
+                .bind(candidate.starts_at)
+                .bind(candidate.ends_at)
+                .execute(&self.pool)
+                .await
+                .map(|_| ())
+                .map_err(|error| classify_insert_error(&error))
+            })
+            .await
         })
     }
 }
 
-fn is_exclusion_conflict(error: &sqlx::Error) -> bool {
-    matches!(error.as_database_error().and_then(|error| error.try_downcast_ref::<PgDatabaseError>()), Some(error) if error.code() == "23P01")
+const MAX_INSERT_ATTEMPTS: usize = 3;
+const INSERT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+
+#[derive(Debug, Clone, Copy)]
+enum InsertFailure {
+    Conflict,
+    Deadlock,
+    Other,
+}
+
+fn classify_insert_error(error: &sqlx::Error) -> InsertFailure {
+    match error
+        .as_database_error()
+        .and_then(|error| error.try_downcast_ref::<PgDatabaseError>())
+    {
+        Some(error) if error.code() == "23P01" => InsertFailure::Conflict,
+        Some(error) if error.code() == "40P01" => InsertFailure::Deadlock,
+        _ => InsertFailure::Other,
+    }
+}
+
+async fn insert_with_retry<F, Fut>(
+    appointment: Appointment,
+    mut insert: F,
+) -> Result<Appointment, DomainError>
+where
+    F: FnMut(Appointment) -> Fut,
+    Fut: Future<Output = Result<(), InsertFailure>>,
+{
+    for attempt in 1..=MAX_INSERT_ATTEMPTS {
+        match insert(appointment.clone()).await {
+            Ok(()) => {
+                if attempt > 1 {
+                    tracing::info!(attempts = attempt, "appointment_insert_recovered");
+                }
+                return Ok(appointment);
+            }
+
+            Err(InsertFailure::Conflict) => {
+                return Err(DomainError::AppointmentConflict);
+            }
+
+            Err(InsertFailure::Deadlock) if attempt < MAX_INSERT_ATTEMPTS => {
+                tracing::warn!(
+                    sqlstate = "40P01",
+                    attempt,
+                    max_attempts = MAX_INSERT_ATTEMPTS,
+                    "appointment_insert_retry"
+                );
+
+                tokio::time::sleep(INSERT_RETRY_DELAY).await;
+            }
+
+            Err(InsertFailure::Deadlock) => {
+                tracing::error!(
+                    sqlstate = "40P01",
+                    attempts = attempt,
+                    "appointment_insert_retries_exhausted"
+                );
+
+                return Err(DomainError::Internal);
+            }
+
+            Err(InsertFailure::Other) => {
+                return Err(DomainError::Internal);
+            }
+        }
+    }
+
+    Err(DomainError::Internal)
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+    use std::{collections::VecDeque, future::ready};
+
+    fn appointment() -> Appointment {
+        Appointment {
+            id: Uuid::new_v4(),
+            clinic_id: Uuid::new_v4(),
+            patient_id: Uuid::new_v4(),
+            professional_id: Uuid::new_v4(),
+            service_id: Uuid::new_v4(),
+            starts_at: "2026-12-03T14:00:00Z".parse().unwrap(),
+            ends_at: "2026-12-03T14:30:00Z".parse().unwrap(),
+            status: AppointmentStatus::Confirmed,
+        }
+    }
+
+    async fn run_sequence(
+        sequence: Vec<Result<(), InsertFailure>>,
+    ) -> (Result<Appointment, DomainError>, usize) {
+        let mut outcomes = VecDeque::from(sequence);
+        let mut attempts = 0;
+
+        let result = insert_with_retry(appointment(), |_| {
+            attempts += 1;
+            ready(outcomes.pop_front().expect("Unexpected attempt"))
+        })
+        .await;
+
+        (result, attempts)
+    }
+
+    #[tokio::test]
+    async fn tu01_success_without_retry() {
+        let (result, attempts) = run_sequence(vec![Ok(())]).await;
+        assert!(result.is_ok());
+        assert_eq!(attempts, 1);
+    }
+
+    #[tokio::test]
+    async fn tu02_conflict_without_retry() {
+        let (result, attempts) = run_sequence(vec![Err(InsertFailure::Conflict)]).await;
+
+        assert!(matches!(result, Err(DomainError::AppointmentConflict)));
+        assert_eq!(attempts, 1);
+    }
+
+    #[tokio::test]
+    async fn tu03_deadlock_then_success() {
+        let (result, attempts) = run_sequence(vec![Err(InsertFailure::Deadlock), Ok(())]).await;
+
+        assert!(result.is_ok());
+        assert_eq!(attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn tu04_deadlock_then_conflict() {
+        let (result, attempts) = run_sequence(vec![
+            Err(InsertFailure::Deadlock),
+            Err(InsertFailure::Conflict),
+        ])
+        .await;
+
+        assert!(matches!(result, Err(DomainError::AppointmentConflict)));
+        assert_eq!(attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn tu05_two_deadlocks_then_success() {
+        let (result, attempts) = run_sequence(vec![
+            Err(InsertFailure::Deadlock),
+            Err(InsertFailure::Deadlock),
+            Ok(()),
+        ])
+        .await;
+
+        assert!(result.is_ok());
+        assert_eq!(attempts, 3);
+    }
+
+    #[tokio::test]
+    async fn tu06_retry_budget_exhausted() {
+        let (result, attempts) = run_sequence(vec![Err(InsertFailure::Deadlock); 3]).await;
+
+        assert!(matches!(result, Err(DomainError::Internal)));
+        assert_eq!(attempts, 3);
+    }
+
+    #[tokio::test]
+    async fn tu07_other_error_without_retry() {
+        let (result, attempts) = run_sequence(vec![Err(InsertFailure::Other)]).await;
+
+        assert!(matches!(result, Err(DomainError::Internal)));
+        assert_eq!(attempts, 1);
+    }
+
+    #[tokio::test]
+    async fn tu08_deadlock_then_other_error() {
+        let (result, attempts) = run_sequence(vec![
+            Err(InsertFailure::Deadlock),
+            Err(InsertFailure::Other),
+        ])
+        .await;
+
+        assert!(matches!(result, Err(DomainError::Internal)));
+        assert_eq!(attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn tu09_preserves_uuid_and_parameters() {
+        let original = appointment();
+        let expected = serde_json::to_value(&original).unwrap();
+        let mut attempts = 0;
+
+        let result = insert_with_retry(original, |candidate| {
+            assert_eq!(serde_json::to_value(&candidate).unwrap(), expected);
+
+            attempts += 1;
+
+            ready(if attempts == 1 {
+                Err(InsertFailure::Deadlock)
+            } else {
+                Ok(())
+            })
+        })
+        .await;
+
+        assert_eq!(attempts, 2);
+        assert_eq!(serde_json::to_value(result.unwrap()).unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn tv01_postgres_sqlstate_classification() {
+        let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be configured");
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .expect("PostgreSQL connection failed");
+
+        for (state, expected) in [
+            ("40P01", "deadlock"),
+            ("23P01", "conflict"),
+            ("40001", "other"),
+            ("23505", "other"),
+        ] {
+            let statement = format!(
+                "DO $$ BEGIN RAISE EXCEPTION \
+                 'Verification error' USING ERRCODE = '{state}'; END $$;"
+            );
+
+            let error = sqlx::query(&statement)
+                .execute(&pool)
+                .await
+                .expect_err("Expected PostgreSQL error");
+
+            let database_error = error.as_database_error().expect("Expected database error");
+
+            assert_eq!(database_error.code().as_deref(), Some(state));
+
+            let actual = match classify_insert_error(&error) {
+                InsertFailure::Deadlock => "deadlock",
+                InsertFailure::Conflict => "conflict",
+                InsertFailure::Other => "other",
+            };
+
+            assert_eq!(actual, expected, "SQLSTATE {state}");
+        }
+
+        assert!(matches!(
+            classify_insert_error(&sqlx::Error::PoolClosed),
+            InsertFailure::Other
+        ));
+    }
+
+    #[tokio::test]
+    async fn tv02a_retry_waits_are_respected() {
+        let mut timestamps = Vec::new();
+
+        let result = insert_with_retry(appointment(), |_| {
+            timestamps.push(std::time::Instant::now());
+
+            ready(if timestamps.len() < 3 {
+                Err(InsertFailure::Deadlock)
+            } else {
+                Ok(())
+            })
+        })
+        .await;
+
+        assert!(result.is_ok());
+        assert_eq!(timestamps.len(), 3);
+
+        for pair in timestamps.windows(2) {
+            let elapsed = pair[1].duration_since(pair[0]);
+
+            assert!(
+                elapsed >= std::time::Duration::from_millis(50),
+                "Retry occurred too early: {elapsed:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn tv02b_retry_logging_events() {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone)]
+        struct LogBuffer(Arc<Mutex<Vec<u8>>>, std::thread::ThreadId);
+
+        impl Write for LogBuffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if std::thread::current().id() == self.1 {
+                    self.0.lock().unwrap().extend_from_slice(bytes);
+                }
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let writer = LogBuffer(buffer.clone(), std::thread::current().id());
+
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .without_time()
+            .with_writer(move || writer.clone())
+            .finish();
+
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("Unable to install test subscriber");
+
+        let (result, attempts) = run_sequence(vec![Err(InsertFailure::Deadlock), Ok(())]).await;
+
+        assert!(result.is_ok());
+        assert_eq!(attempts, 2);
+
+        let (result, attempts) = run_sequence(vec![Err(InsertFailure::Deadlock); 3]).await;
+
+        assert!(matches!(result, Err(DomainError::Internal)));
+        assert_eq!(attempts, 3);
+
+        let logs = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
+
+        assert_eq!(logs.matches("appointment_insert_retry").count(), 3);
+
+        assert_eq!(logs.matches("appointment_insert_recovered").count(), 1);
+
+        assert_eq!(
+            logs.matches("appointment_insert_retries_exhausted").count(),
+            1
+        );
+
+        assert!(logs.lines().any(|line| {
+            line.contains("WARN")
+                && line.contains("appointment_insert_retry")
+                && line.contains("40P01")
+                && line.contains("max_attempts=3")
+        }));
+
+        assert!(logs.lines().any(|line| {
+            line.contains("INFO")
+                && line.contains("appointment_insert_recovered")
+                && line.contains("attempts=2")
+        }));
+
+        assert!(logs.lines().any(|line| {
+            line.contains("ERROR")
+                && line.contains("appointment_insert_retries_exhausted")
+                && line.contains("attempts=3")
+                && line.contains("40P01")
+        }));
+    }
 }

@@ -48,6 +48,8 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://bookflow:bookflow@localhost:5432/bookflow_test
       - run: cd backend && cargo llvm-cov --all-features --workspace
+        env:
+          TEST_DATABASE_URL: postgres://bookflow:bookflow@localhost:5432/bookflow_test
       - run: cd backend && cargo build --release --locked
   cargo-audit:
     runs-on: ubuntu-latest

@@ -16,15 +16,21 @@ use uuid::Uuid;
 
 const SECRET: &[u8] = b"integration-secret-long-enough-for-hs256";
 
-async fn pool() -> Option<PgPool> {
-    let url = std::env::var("TEST_DATABASE_URL").ok()?;
+async fn pool() -> PgPool {
+    let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be configured");
+
     let pool = PgPoolOptions::new()
         .max_connections(8)
         .connect(&url)
         .await
-        .ok()?;
-    sqlx::migrate!("./migrations").run(&pool).await.ok()?;
-    Some(pool)
+        .expect("PostgreSQL connection failed");
+
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .expect("PostgreSQL migrations failed");
+
+    pool
 }
 
 fn token(subject: &str) -> String {
@@ -52,10 +58,7 @@ async fn request(
 
 #[tokio::test]
 async fn catalog_availability_and_authenticated_booking_are_verified_over_http() {
-    let Some(pool) = pool().await else {
-        eprintln!("TEST_DATABASE_URL not configured; skipped");
-        return;
-    };
+    let pool = pool().await;
     let suffix = Uuid::new_v4();
     let clinic = Uuid::new_v4();
     let professional = Uuid::new_v4();
@@ -108,19 +111,56 @@ async fn catalog_availability_and_authenticated_booking_are_verified_over_http()
     );
     let availability = request(app.clone(), "GET", &availability_uri, None, None).await;
     assert_eq!(availability.status(), StatusCode::OK);
-    let booking_body = json!({"clinic_id":clinic,"professional_id":professional,"service_id":service,"starts_at":"2026-12-03T13:00:00Z"}).to_string();
-    assert_eq!(
+    let booking_body = json!({
+        "clinic_id": clinic,
+        "professional_id": professional,
+        "service_id": service,
+        "starts_at": "2026-12-03T13:00:00Z"
+    })
+    .to_string();
+
+    let (one, two) = tokio::join!(
+        request(
+            app.clone(),
+            "POST",
+            "/api/v1/appointments",
+            Some(booking_body.clone()),
+            Some(auth_token.clone()),
+        ),
         request(
             app.clone(),
             "POST",
             "/api/v1/appointments",
             Some(booking_body),
-            Some(auth_token.clone())
-        )
-        .await
-        .status(),
-        StatusCode::CREATED
+            Some(auth_token.clone()),
+        ),
     );
+
+    assert!(matches!(
+        (one.status(), two.status()),
+        (StatusCode::CREATED, StatusCode::CONFLICT) | (StatusCode::CONFLICT, StatusCode::CREATED)
+    ));
+
+    let conflict = if one.status() == StatusCode::CONFLICT {
+        one
+    } else {
+        two
+    };
+
+    let bytes = axum::body::to_bytes(conflict.into_body(), 16 * 1024)
+        .await
+        .unwrap();
+
+    assert!(String::from_utf8_lossy(&bytes).contains("appointment_conflict"));
+
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM appointments WHERE clinic_id = $1")
+        .bind(clinic)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(count, 1);
+
     assert_eq!(
         request(
             app.clone(),
@@ -149,10 +189,7 @@ async fn catalog_availability_and_authenticated_booking_are_verified_over_http()
 
 #[tokio::test]
 async fn authenticated_booking_outside_schedule_returns_400_without_persistence() {
-    let Some(pool) = pool().await else {
-        eprintln!("TEST_DATABASE_URL not configured; skipped");
-        return;
-    };
+    let pool = pool().await;
     let suffix = Uuid::new_v4();
     let clinic = Uuid::new_v4();
     let professional = Uuid::new_v4();
@@ -208,9 +245,7 @@ async fn authenticated_booking_outside_schedule_returns_400_without_persistence(
 
 #[tokio::test]
 async fn inactive_service_and_schedule_boundary_are_rejected_without_persistence() {
-    let Some(pool) = pool().await else {
-        return;
-    };
+    let pool = pool().await;
     let clinic = Uuid::new_v4();
     let professional = Uuid::new_v4();
     let service = Uuid::new_v4();
