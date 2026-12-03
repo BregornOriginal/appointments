@@ -94,7 +94,7 @@ where
             ));
         }
         let mut validation = Validation::new(Algorithm::HS256);
-        validation.iss = Some(config.issuer.clone());
+        validation.iss = Some(std::collections::HashSet::from([config.issuer.clone()]));
         validation.aud = Some(std::collections::HashSet::from([config.audience.clone()]));
         let token = decode::<Claims>(
             token,

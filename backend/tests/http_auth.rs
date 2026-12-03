@@ -19,7 +19,7 @@ use bookflow_backend::{
     http::router,
 };
 use chrono::{Duration, Utc};
-use jsonwebtoken::{EncodingKey, Header, encode};
+use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -345,4 +345,31 @@ async fn service_conflict_and_internal_errors_are_mapped() {
         .await
         .unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("Internal"));
+}
+
+#[tokio::test]
+async fn rejects_jwt_signed_with_algorithm_other_than_hs256() {
+    let claims = serde_json::json!({
+        "sub": "patient-1",
+        "iss": ISSUER,
+        "aud": AUDIENCE,
+        "exp": 9999999999usize
+    });
+    let header = Header::new(Algorithm::HS384);
+    let alternative_algorithm_token = encode(
+        &header,
+        &claims,
+        &EncodingKey::from_secret(SECRET),
+    )
+    .unwrap();
+    let repo = FakeRepo {
+        user: Some(Uuid::new_v4()),
+        mode: None,
+        captured: Arc::new(Mutex::new(None)),
+    };
+
+    assert_eq!(
+        call(app(repo), Some(alternative_algorithm_token), body()).await,
+        StatusCode::UNAUTHORIZED
+    );
 }

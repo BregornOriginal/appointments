@@ -1,8 +1,8 @@
-FROM rust:1.85.1-bookworm AS application-quality
+FROM rust:1.88.0-bookworm AS application-quality
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
-    RUSTUP_TOOLCHAIN=1.85.1 \
-    PATH="/usr/local/cargo/bin:/usr/local/rustup/toolchains/1.85.1-x86_64-unknown-linux-gnu/bin:${PATH}"
+    RUSTUP_TOOLCHAIN=1.88.0 \
+    PATH="/usr/local/cargo/bin:/usr/local/rustup/toolchains/1.88.0-x86_64-unknown-linux-gnu/bin:${PATH}"
 RUN rustup component add rustfmt clippy llvm-tools-preview && \
     cargo install --locked cargo-llvm-cov --version 0.6.21
 WORKDIR /workspace

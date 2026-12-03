@@ -38,7 +38,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
-        with: { toolchain: 1.85.1, components: rustfmt, clippy, llvm-tools-preview }
+        with:
+          toolchain: 1.88.0
+          components: rustfmt, clippy, llvm-tools-preview
       - run: cargo install --locked cargo-llvm-cov --version 0.6.21
       - run: cd backend && cargo fmt --check
       - run: cd backend && cargo clippy --all-targets --all-features -- -D warnings

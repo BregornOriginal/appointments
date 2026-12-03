@@ -6,12 +6,15 @@ Branch: `feat/bookflow-rust-foundation`
 
 | Area | Control | Status | Evidence / limitation |
 | --- | --- | --- | --- |
-| Backend | `cargo fmt --check` | PASS | Ejecutado en contenedor Rust 1.85.1. |
+| Backend | `cargo fmt --check` | PASS | Ejecutado en contenedor Rust 1.88.0. |
 | Backend | `cargo clippy --all-targets --all-features -- -D warnings` | PASS | Ejecutado en el entorno de calidad. |
 | Backend | `cargo test --locked --all-targets` | PASS | Tests unitarios, HTTP y PostgreSQL ejecutados. |
 | Backend | Cobertura LLVM | PASS | Ejecutada en contenedor de calidad. |
-| Backend | `cargo audit` | BLOCKED | Parser incompatible con metadata CVSS 4.0 de RustSec; no se excluyeron advisories. |
-| Backend | `cargo deny check` | NOT RUN | No existe resultado completo verificable. |
+| Backend | `cargo audit` | FAIL | `ring 0.16.20` fue eliminado; persisten `libsqlite3-sys 0.30.1`, `rsa 0.9.10` y el advisory de mantenimiento de `chrono`. |
+| Backend | `cargo deny check advisories` | FAIL | Persiste el advisory de mantenimiento de `chrono`; no se excluyeron advisories. |
+| Backend | `cargo deny check licenses` | FAIL | Persisten licencias no permitidas, incluido CDLA-Permissive-2.0; no se agregaron excepciones. |
+| Backend | `cargo deny check bans` | PASS | Ejecutado con cargo-deny 0.22.2; duplicados reportados como warning según la política vigente. |
+| Backend | `cargo deny check sources` | PASS | Ejecutado con cargo-deny 0.22.2. |
 | Frontend | Prettier | PASS | Ejecutado sobre el árbol frontend. |
 | Frontend | ESLint | PASS | Sin errores. |
 | Frontend | TypeScript/Vite build | PASS | Build de producción completado. |
@@ -23,8 +26,8 @@ Branch: `feat/bookflow-rust-foundation`
 | PostgreSQL | Concurrencia real | PASS | Dos conexiones independientes: una reserva y un conflicto. |
 | HTTP | Nginx `/api/` proxy | PASS | Recorrido host → Nginx → Axum → PostgreSQL verificado. |
 | Browser | Navegación end-to-end | PASS | Catálogo, disponibilidad, reserva y Mis turnos verificados. |
-| CI | Workflow declarado | PASS | Rust 1.85.1, rustfmt, clippy y LLVM configurados. |
-| CI | Ejecución remota | NOT RUN | No se ejecuta desde este registro local. |
+| CI | Workflow declarado | PASS | Rust 1.88.0, rustfmt, clippy y LLVM configurados. |
+| CI | Ejecución remota | NOT RUN | Requiere ejecución posterior del workflow actualizado. |
 
 ## Limitaciones
 
