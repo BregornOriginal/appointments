@@ -78,11 +78,9 @@ impl ExternalIdentity {
     pub fn new(issuer: IdentityIssuer, subject: IdentitySubject) -> Self {
         Self { issuer, subject }
     }
-
     pub fn issuer(&self) -> &IdentityIssuer {
         &self.issuer
     }
-
     pub fn subject(&self) -> &IdentitySubject {
         &self.subject
     }
@@ -117,7 +115,6 @@ mod tests {
             IdentityIssuer::try_from("https://issuer.example").unwrap(),
             IdentitySubject::try_from("subject-123").unwrap(),
         );
-
         assert_eq!(identity.issuer().as_str(), "https://issuer.example");
         assert_eq!(identity.subject().as_str(), "subject-123");
     }
@@ -128,7 +125,6 @@ mod tests {
             IdentityIssuer::try_from("  HTTPS://Issuer.Example/ABC  ").unwrap(),
             IdentitySubject::try_from("  Subject-ABC  ").unwrap(),
         );
-
         assert_eq!(identity.issuer().as_str(), "  HTTPS://Issuer.Example/ABC  ");
         assert_eq!(identity.subject().as_str(), "  Subject-ABC  ");
     }
@@ -144,7 +140,6 @@ mod tests {
             IdentityIssuer::try_from("https://second.example").unwrap(),
             subject,
         );
-
         assert_ne!(first, second);
     }
 
@@ -158,7 +153,6 @@ mod tests {
             IdentityIssuer::try_from("https://issuer.example").unwrap(),
             IdentitySubject::try_from("subject-123").unwrap(),
         );
-
         assert_eq!(first, second);
     }
 }
