@@ -1,16 +1,18 @@
 import type { CreateAppointmentRequest } from "../types/appointments";
 import { vi } from "vitest";
 import { accessToken } from "../auth/authClient";
+const authState = vi.hoisted(() => ({
+  status: "anonymous" as "anonymous" | "authenticated",
+  userId: undefined as string | undefined,
+  login: vi.fn(),
+  register: vi.fn(),
+  logout: vi.fn(),
+  getToken: vi.fn(),
+  retryProvision: vi.fn(),
+  invalidateIfCurrent: vi.fn(),
+}));
 vi.mock("../auth/AuthProvider", () => ({
-  useAuth: () => ({
-    status: "anonymous",
-    login: vi.fn(),
-    register: vi.fn(),
-    logout: vi.fn(),
-    getToken: vi.fn(),
-    retryProvision: vi.fn(),
-    invalidateIfCurrent: vi.fn(),
-  }),
+  useAuth: () => authState,
 }));
 vi.mock("../auth/authClient", () => ({
   accessToken: vi.fn(),
@@ -20,7 +22,12 @@ vi.mock("../auth/authClient", () => ({
 import { createAppointment, getAvailability, listAppointments, listClinics } from "../api/client";
 import { createRoot } from "react-dom/client";
 import { act, createElement } from "react";
-import { App } from "../app/App";
+import { App, formatDateTime, formatTime } from "../app/App";
+
+beforeEach(() => {
+  authState.status = "anonymous";
+  authState.userId = undefined;
+});
 
 test("booking requests do not expose a client-controlled patient id", () => {
   const request: CreateAppointmentRequest = {
@@ -30,6 +37,13 @@ test("booking requests do not expose a client-controlled patient id", () => {
     starts_at: "2026-12-03T14:00:00Z",
   };
   expect(request).not.toHaveProperty("patient_id");
+});
+
+test("formats instants in the labeled clinic timezone", () => {
+  expect(formatTime("2027-01-07T14:00:00Z", "America/Argentina/Buenos_Aires")).toBe("11:00");
+  expect(formatDateTime("2027-01-07T14:00:00Z", "America/Argentina/Buenos_Aires")).toContain(
+    "11:00",
+  );
 });
 
 test("booking client sends only the documented request contract", async () => {
@@ -173,4 +187,115 @@ test("availability remains public", async () => {
     .mockResolvedValue({ ok: true, json: async () => ({ data: { slots: [] } }) } as Response);
   await getAvailability("clinic", "professional", "service", "2026-12-03");
   expect(accessToken).not.toHaveBeenCalled();
+});
+
+test("selecting a slot opens confirmation without posting", async () => {
+  authState.status = "authenticated";
+  authState.userId = "patient-1";
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: [{ id: "clinic", slug: "demo", name: "Demo Clinic", timezone: "UTC" }],
+      }),
+    } as Response)
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: {
+          summary: { id: "clinic", slug: "demo", name: "Demo Clinic", timezone: "UTC" },
+          professionals: [
+            { id: "professional", display_name: "Dr. Demo", service_ids: ["service"] },
+          ],
+          services: [
+            { id: "service", name: "Consultation", duration_minutes: 30, price_cents: 100 },
+          ],
+        },
+      }),
+    } as Response)
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: {
+          clinic_id: "clinic",
+          timezone: "UTC",
+          professional_id: "professional",
+          service_id: "service",
+          date: "2027-01-07",
+          duration_minutes: 30,
+          slots: [{ starts_at: "2027-01-07T14:00:00Z", ends_at: "2027-01-07T14:30:00Z" }],
+        },
+      }),
+    } as Response);
+  globalThis.fetch = fetchMock;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => root.render(createElement(App)));
+  await act(async () => undefined);
+  const clinicSelect = container.querySelector("select") as HTMLSelectElement;
+  await act(async () => {
+    clinicSelect.value = "demo";
+    clinicSelect.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => undefined);
+  const selects = container.querySelectorAll("select");
+  await act(async () => {
+    selects[1].value = "professional";
+    selects[1].dispatchEvent(new Event("change", { bubbles: true }));
+    selects[2].value = "service";
+    selects[2].dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => {
+    (Array.from(container.querySelectorAll("button")) as HTMLButtonElement[])
+      .find((button) => button.textContent?.includes("Consultar disponibilidad"))
+      ?.click();
+  });
+  await act(async () => undefined);
+  const slotButton = (Array.from(container.querySelectorAll("button")) as HTMLButtonElement[]).find(
+    (button) => button.textContent?.includes("Reservar"),
+  );
+  await act(async () => slotButton?.click());
+  expect(container.querySelector('[role="dialog"]')?.textContent).toContain("Demo Clinic");
+  expect(fetchMock.mock.calls.some((call) => call[1]?.method === "POST")).toBe(false);
+  await act(async () =>
+    (Array.from(container.querySelectorAll("button")) as HTMLButtonElement[])
+      .find((button) => button.textContent === "Cancelar")
+      ?.click(),
+  );
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+  await act(async () => slotButton?.click());
+  vi.mocked(accessToken).mockResolvedValue("central-token");
+  fetchMock.mockImplementation(async (input, init) => {
+    if (init?.method === "POST")
+      return { ok: true, json: async () => ({ data: { id: "appointment" } }) } as Response;
+    if (String(input).includes("/availability"))
+      return {
+        ok: true,
+        json: async () => ({
+          data: {
+            clinic_id: "clinic",
+            timezone: "UTC",
+            professional_id: "professional",
+            service_id: "service",
+            date: "2027-01-07",
+            duration_minutes: 30,
+            slots: [],
+          },
+        }),
+      } as Response;
+    return { ok: true, json: async () => ({ data: [] }) } as Response;
+  });
+  const confirm = (Array.from(container.querySelectorAll("button")) as HTMLButtonElement[]).find(
+    (button) => button.textContent === "Confirmar reserva",
+  );
+  await act(async () => {
+    confirm?.click();
+    confirm?.click();
+    await Promise.resolve();
+  });
+  expect(fetchMock.mock.calls.filter((call) => call[1]?.method === "POST")).toHaveLength(1);
+  root.unmount();
+  container.remove();
 });

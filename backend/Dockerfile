@@ -4,7 +4,9 @@ ENV RUSTUP_HOME=/usr/local/rustup \
     RUSTUP_TOOLCHAIN=1.88.0 \
     PATH="/usr/local/cargo/bin:/usr/local/rustup/toolchains/1.88.0-x86_64-unknown-linux-gnu/bin:${PATH}"
 RUN rustup component add rustfmt clippy llvm-tools-preview && \
-    cargo install --locked cargo-llvm-cov --version 0.6.21
+    cargo install --locked cargo-llvm-cov --version 0.6.21 && \
+    cargo install --locked cargo-audit --version 0.23.0 && \
+    cargo install --locked cargo-deny --version 0.20.2
 WORKDIR /workspace
 COPY . .
 COPY docker/quality.sh /usr/local/bin/quality

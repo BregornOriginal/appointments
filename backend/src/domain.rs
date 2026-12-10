@@ -73,6 +73,26 @@ pub struct Slot {
     pub ends_at: DateTime<Utc>,
 }
 
+pub trait Clock: Send + Sync {
+    fn now(&self) -> DateTime<Utc>;
+}
+
+#[derive(Debug, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+}
+
+pub fn ensure_future(starts_at: DateTime<Utc>, now: DateTime<Utc>) -> Result<(), DomainError> {
+    if starts_at <= now {
+        return Err(DomainError::AppointmentInPast);
+    }
+    Ok(())
+}
+
 pub fn booking_end(
     starts_at: DateTime<Utc>,
     duration_minutes: i32,
@@ -101,6 +121,8 @@ pub enum DomainError {
     Forbidden,
     #[error("The requested time is outside the professional schedule")]
     OutsideSchedule,
+    #[error("The appointment must start in the future")]
+    AppointmentInPast,
 }
 
 #[cfg(test)]
@@ -120,5 +142,18 @@ mod tests {
     fn rejects_non_positive_duration() {
         let start = "2026-12-03T14:00:00Z".parse().unwrap();
         assert!(booking_end(start, 0).is_err());
+    }
+
+    #[test]
+    fn rejects_start_at_or_before_the_current_instant() {
+        let now = "2026-12-10T18:33:00Z".parse::<DateTime<Utc>>().unwrap();
+        assert!(ensure_future(now, now).is_err());
+        assert!(ensure_future(now - Duration::seconds(1), now).is_err());
+    }
+
+    #[test]
+    fn accepts_a_start_strictly_after_the_current_instant() {
+        let now = "2026-12-10T18:33:00Z".parse::<DateTime<Utc>>().unwrap();
+        assert!(ensure_future(now + Duration::seconds(1), now).is_ok());
     }
 }

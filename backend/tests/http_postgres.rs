@@ -100,8 +100,8 @@ async fn authenticated_appointments_are_isolated_by_resolved_user() {
             Some(token(subject)),
         )
     };
-    let first_response = create(&first_subject, "2026-12-03T13:00:00Z").await;
-    let second_response = create(&second_subject, "2026-12-03T14:00:00Z").await;
+    let first_response = create(&first_subject, "2027-01-07T13:00:00Z").await;
+    let second_response = create(&second_subject, "2027-01-07T14:00:00Z").await;
     assert_eq!(first_response.status(), StatusCode::CREATED);
     assert_eq!(second_response.status(), StatusCode::CREATED);
     let first_appointment: AppointmentResponse = serde_json::from_slice(
@@ -250,7 +250,7 @@ async fn catalog_availability_and_authenticated_booking_are_verified_over_http()
         StatusCode::OK
     );
     let availability_uri = format!(
-        "/api/v1/clinics/{slug}/availability?professional_id={professional}&service_id={service}&date=2026-12-03"
+        "/api/v1/clinics/{slug}/availability?professional_id={professional}&service_id={service}&date=2027-01-07"
     );
     let availability = request(app.clone(), "GET", &availability_uri, None, None).await;
     assert_eq!(availability.status(), StatusCode::OK);
@@ -258,7 +258,7 @@ async fn catalog_availability_and_authenticated_booking_are_verified_over_http()
         "clinic_id": clinic,
         "professional_id": professional,
         "service_id": service,
-        "starts_at": "2026-12-03T13:00:00Z"
+        "starts_at": "2027-01-07T13:00:00Z"
     })
     .to_string();
 
@@ -304,6 +304,35 @@ async fn catalog_availability_and_authenticated_booking_are_verified_over_http()
 
     assert_eq!(count, 1);
 
+    let past = request(
+        app.clone(),
+        "POST",
+        "/api/v1/appointments",
+        Some(
+            json!({
+                "clinic_id": clinic,
+                "professional_id": professional,
+                "service_id": service,
+                "starts_at": "2026-12-10T13:30:00Z"
+            })
+            .to_string(),
+        ),
+        Some(auth_token.clone()),
+    )
+    .await;
+    assert_eq!(past.status(), StatusCode::BAD_REQUEST);
+    let past_body = axum::body::to_bytes(past.into_body(), 16 * 1024)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&past_body).contains("appointment_in_past"));
+    let count_after_past: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM appointments WHERE clinic_id = $1")
+            .bind(clinic)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(count_after_past, 1);
+
     assert_eq!(
         request(
             app.clone(),
@@ -327,7 +356,7 @@ async fn catalog_availability_and_authenticated_booking_are_verified_over_http()
     let bytes = axum::body::to_bytes(after.into_body(), 64 * 1024)
         .await
         .unwrap();
-    assert!(!String::from_utf8_lossy(&bytes).contains("2026-12-03T13:00:00Z"));
+    assert!(!String::from_utf8_lossy(&bytes).contains("2027-01-07T13:00:00Z"));
 }
 
 #[tokio::test]
@@ -374,7 +403,7 @@ async fn authenticated_booking_outside_schedule_returns_400_without_persistence(
             auth_allowed_jwks_origin: None,
         },
     );
-    let body = json!({"clinic_id":clinic,"professional_id":professional,"service_id":service,"starts_at":"2026-12-03T17:00:00Z"}).to_string();
+    let body = json!({"clinic_id":clinic,"professional_id":professional,"service_id":service,"starts_at":"2027-01-07T17:00:00Z"}).to_string();
     let response = request(
         app,
         "POST",
@@ -447,7 +476,7 @@ async fn inactive_service_and_schedule_boundary_are_rejected_without_persistence
         app.clone(),
         "POST",
         "/api/v1/appointments",
-        Some(body("2026-12-03T14:00:00Z")),
+        Some(body("2027-01-07T14:00:00Z")),
         Some(auth.clone()),
     )
     .await;
@@ -461,7 +490,7 @@ async fn inactive_service_and_schedule_boundary_are_rejected_without_persistence
         app.clone(),
         "POST",
         "/api/v1/appointments",
-        Some(body("2026-12-03T15:45:00Z")),
+        Some(body("2027-01-07T15:45:00Z")),
         Some(auth.clone()),
     )
     .await;
@@ -474,7 +503,7 @@ async fn inactive_service_and_schedule_boundary_are_rejected_without_persistence
         app,
         "POST",
         "/api/v1/appointments",
-        Some(body("2026-12-03T15:30:00Z")),
+        Some(body("2027-01-07T15:30:00Z")),
         Some(auth),
     )
     .await;

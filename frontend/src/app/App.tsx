@@ -24,12 +24,15 @@ export function App() {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [selectedSlot, setSelectedSlot] = useState<Availability["slots"][number]>();
+  const [reservationPending, setReservationPending] = useState(false);
   const [loading, setLoading] = useState(true);
   const clinicRequest = useRef(0);
   const availabilityRequest = useRef(0);
   const privateGeneration = useRef(0);
   const previousUser = useRef<string | undefined>(undefined);
   const privatePending = useRef(0);
+  const reservationPendingRef = useRef(false);
   // This effect is the private-state boundary when authentication changes.
   useLayoutEffect(() => {
     bindAuth(auth);
@@ -41,6 +44,9 @@ export function App() {
       privateGeneration.current += 1;
       setAppointments([]);
       setMessage("");
+      setSelectedSlot(undefined);
+      reservationPendingRef.current = false;
+      setReservationPending(false);
       if (auth.status !== "authenticated") setError("");
     }
     previousUser.current = auth.userId;
@@ -107,33 +113,69 @@ export function App() {
       )
         setAppointments(result);
     } catch (e) {
-      setError(errorText(e));
+      if (generation === privateGeneration.current && auth.status === "authenticated")
+        setError(errorText(e));
     }
   }
-  async function reserve(starts_at: string) {
+  function selectSlot(slot: Availability["slots"][number]) {
     if (auth.status !== "authenticated" || !clinic) {
       setError("Iniciá sesión para reservar.");
       return;
     }
+    setSelectedSlot(slot);
     setError("");
     setMessage("");
+  }
+  function closeReservationDialog() {
+    if (!reservationPendingRef.current) setSelectedSlot(undefined);
+  }
+  async function confirmReservation() {
+    if (
+      !selectedSlot ||
+      auth.status !== "authenticated" ||
+      !clinic ||
+      reservationPendingRef.current
+    )
+      return;
+    reservationPendingRef.current = true;
+    setReservationPending(true);
     const generation = privateGeneration.current;
+    setError("");
+    setMessage("");
     try {
       await createAppointment({
         clinic_id: clinic.summary.id,
         professional_id: professional,
         service_id: service,
-        starts_at,
+        starts_at: selectedSlot.starts_at,
       });
       if (generation !== privateGeneration.current || auth.status !== "authenticated") return;
+      setSelectedSlot(undefined);
       setMessage("Reserva confirmada.");
       await refreshAvailability();
       if (generation === privateGeneration.current && auth.status === "authenticated")
         await refreshAppointments();
     } catch (e) {
-      setError(errorText(e));
+      if (generation === privateGeneration.current) {
+        setSelectedSlot(undefined);
+        await refreshAvailability();
+        if (auth.status === "authenticated") setError(errorText(e));
+      }
+    } finally {
+      reservationPendingRef.current = false;
+      setReservationPending(false);
     }
   }
+  useEffect(() => {
+    if (!selectedSlot) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") closeReservationDialog();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedSlot]);
+  const selectedProfessional = clinic?.professionals.find((item) => item.id === professional);
+  const selectedService = clinic?.services.find((item) => item.id === service);
   return (
     <main className="app">
       <h1>BookFlow</h1>
@@ -229,6 +271,7 @@ export function App() {
             <input
               type="date"
               value={date}
+              min={currentDate()}
               onChange={(e) => {
                 setDate(e.target.value);
                 availabilityRequest.current += 1;
@@ -246,8 +289,8 @@ export function App() {
                 <p>No hay horarios disponibles.</p>
               ) : (
                 availability.slots.map((slot) => (
-                  <button key={slot.starts_at} onClick={() => reserve(slot.starts_at)}>
-                    {new Date(slot.starts_at).toLocaleTimeString()} — Reservar
+                  <button key={slot.starts_at} onClick={() => selectSlot(slot)}>
+                    {formatTime(slot.starts_at, availability.timezone)} — Reservar
                   </button>
                 ))
               )}
@@ -268,7 +311,8 @@ export function App() {
           <ul>
             {appointments.map((item) => (
               <li key={item.id}>
-                {new Date(item.starts_at).toLocaleString()} — {item.status}
+                {formatDateTime(item.starts_at, clinic?.summary.timezone ?? "UTC")} — {item.status}{" "}
+                ({clinic?.summary.timezone ?? "UTC"})
               </li>
             ))}
           </ul>
@@ -276,16 +320,75 @@ export function App() {
       </section>
       {message && <p role="status">{message}</p>}
       {error && <p role="alert">{error}</p>}
+      {selectedSlot && clinic && selectedProfessional && selectedService && (
+        <div className="modal-backdrop" role="presentation">
+          <section
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="reservation-dialog-title"
+          >
+            <h2 id="reservation-dialog-title">Confirmar reserva</h2>
+            <dl>
+              <dt>Clínica</dt>
+              <dd>{clinic.summary.name}</dd>
+              <dt>Profesional</dt>
+              <dd>{selectedProfessional.display_name}</dd>
+              <dt>Servicio</dt>
+              <dd>{selectedService.name}</dd>
+              <dt>Fecha</dt>
+              <dd>{formatDate(selectedSlot.starts_at, clinic.summary.timezone)}</dd>
+              <dt>Horario</dt>
+              <dd>
+                {formatTime(selectedSlot.starts_at, clinic.summary.timezone)} —{" "}
+                {formatTime(selectedSlot.ends_at, clinic.summary.timezone)}
+              </dd>
+              <dt>Duración</dt>
+              <dd>{availability?.duration_minutes} minutos</dd>
+              <dt>Zona horaria</dt>
+              <dd>{clinic.summary.timezone}</dd>
+            </dl>
+            <div className="modal-actions">
+              <button onClick={closeReservationDialog} disabled={reservationPending}>
+                Cancelar
+              </button>
+              <button onClick={() => void confirmReservation()} disabled={reservationPending}>
+                {reservationPending ? "Confirmando…" : "Confirmar reserva"}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </main>
   );
 }
 function errorText(error: unknown): string {
-  return error instanceof ApiError
-    ? `${error.code}: ${error.message}`
-    : "No se pudo completar la operación.";
+  if (!(error instanceof ApiError)) return "No se pudo completar la operación.";
+  if (error.code === "appointment_in_past")
+    return "Ese horario ya pasó. Actualizá la disponibilidad y elegí un horario futuro.";
+  return `${error.code}: ${error.message}`;
 }
 function currentDate(): string {
   const now = new Date();
   const offset = now.getTimezoneOffset() * 60000;
   return new Date(now.getTime() - offset).toISOString().slice(0, 10);
+}
+
+export function formatDate(instant: string, timeZone: string): string {
+  return new Intl.DateTimeFormat("es-AR", { dateStyle: "short", timeZone }).format(
+    new Date(instant),
+  );
+}
+
+export function formatTime(instant: string, timeZone: string): string {
+  return new Intl.DateTimeFormat("es-AR", {
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone,
+    hour12: false,
+  }).format(new Date(instant));
+}
+
+export function formatDateTime(instant: string, timeZone: string): string {
+  return `${formatDate(instant, timeZone)} ${formatTime(instant, timeZone)}`;
 }

@@ -12,6 +12,7 @@ const keycloak = vi.hoisted(() => ({
   register: vi.fn(),
   logout: vi.fn().mockResolvedValue(undefined),
   clearToken: vi.fn(),
+  idToken: "id-token",
   onAuthLogout: undefined,
   onAuthRefreshError: undefined,
   onAuthError: undefined,
@@ -52,6 +53,7 @@ beforeEach(() => {
   keycloak.updateToken.mockReset();
   keycloak.logout.mockClear().mockResolvedValue(undefined);
   keycloak.clearToken.mockClear();
+  keycloak.idToken = "id-token";
   globalThis.fetch = vi.fn().mockResolvedValue(response(200));
 });
 
@@ -110,6 +112,20 @@ test("logout invalidates pending renewal and clears the local token", async () =
   await act(async () => observed.current?.logout());
   resolveRefresh(true);
   await expect(token).resolves.toBeUndefined();
-  expect(keycloak.clearToken).toHaveBeenCalledTimes(1);
+  expect(keycloak.clearToken).toHaveBeenCalledTimes(2);
+  expect(keycloak.logout).toHaveBeenCalledWith({
+    redirectUri: window.location.origin,
+  });
+  root.unmount();
+});
+
+test("keeps local access anonymous when remote logout fails", async () => {
+  const root = mount();
+  await act(async () => undefined);
+  keycloak.logout.mockRejectedValueOnce(new Error("remote logout failed"));
+  await act(async () => observed.current?.logout());
+  expect(keycloak.clearToken).toHaveBeenCalledTimes(2);
+  expect(observed.current?.status).toBe("anonymous");
+  expect(observed.current?.error).toBe("remote logout failed");
   root.unmount();
 });

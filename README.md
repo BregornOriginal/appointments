@@ -37,6 +37,16 @@ Stop the stack without deleting its data:
 docker compose -p bookflow-demo down
 ```
 
+### BookFlow M2.4 result
+
+M2.4 was accepted functionally. Run `docker compose up -d --build` from the repository root and open <http://localhost:8081>. The local environment includes PostgreSQL, Keycloak, the Rust backend, and the Nginx frontend; its disposable PostgreSQL volume is `bookflow_m24_postgres_data`.
+
+Appointments must start strictly after the current instant in UTC. Past dates, elapsed times, and an appointment starting exactly now are rejected by the backend. Availability excludes past slots, while historical appointments remain readable. Selecting a slot opens an explicit confirmation dialog; only the confirmation action creates a reservation.
+
+M2.4 residual risks are limited to the documented local/demo OIDC setup, the known dependency advisories reported by Cargo Audit/Deny, and the lack of richer UI polish. Future UX improvements: BF-UI-001 (improve calendar/date navigation) and BF-UI-002 (enhance modal focus management and visual feedback).
+
+BF-QA-002 is a temporary infrastructure exception accepted for the M2.4 closure. `cargo audit` passed with the current RustSec advisory database, while `cargo deny check` remained enabled but could not complete because Cargo could not resolve its crate-download endpoint from the quality container. The global quality gate is therefore recorded as incomplete, not as passed. Re-run `cargo deny check` and the complete global gate during M3 closure; do not disable the check or treat this exception as approval.
+
 If PostgreSQL reports that `global/pg_control` is missing or that the database system cannot be found, the selected volume is incomplete or damaged. Do not delete an existing volume before checking whether it contains data you need. Start an isolated project as shown above instead, and inspect the database logs with:
 
 ```powershell

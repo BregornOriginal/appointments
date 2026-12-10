@@ -293,7 +293,7 @@ async fn real_router_validates_rs256_access_token_from_jwks_provider() {
     task.abort();
 }
 fn body() -> String {
-    serde_json::json!({"clinic_id":Uuid::new_v4(),"professional_id":Uuid::new_v4(),"service_id":Uuid::new_v4(),"starts_at":"2026-12-03T14:00:00Z"}).to_string()
+    serde_json::json!({"clinic_id":Uuid::new_v4(),"professional_id":Uuid::new_v4(),"service_id":Uuid::new_v4(),"starts_at":"2027-01-07T14:00:00Z"}).to_string()
 }
 
 #[tokio::test]
@@ -314,7 +314,7 @@ async fn public_catalog_routes_use_the_real_router() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let response = app(repo).oneshot(Request::builder().uri("/api/v1/clinics/demo/availability?professional_id=00000000-0000-0000-0000-000000000001&service_id=00000000-0000-0000-0000-000000000002&date=2026-12-03").body(Body::empty()).unwrap()).await.unwrap();
+    let response = app(repo).oneshot(Request::builder().uri("/api/v1/clinics/demo/availability?professional_id=00000000-0000-0000-0000-000000000001&service_id=00000000-0000-0000-0000-000000000002&date=2027-01-07").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 }
 async fn call(app: Router, auth: Option<String>, payload: String) -> StatusCode {
@@ -456,7 +456,7 @@ async fn authentication_and_booking_contract() {
         .await,
         StatusCode::BAD_REQUEST
     );
-    let spoof=serde_json::json!({"clinic_id":Uuid::new_v4(),"professional_id":Uuid::new_v4(),"service_id":Uuid::new_v4(),"starts_at":"2026-12-03T14:00:00Z","patient_id":Uuid::new_v4()}).to_string();
+    let spoof=serde_json::json!({"clinic_id":Uuid::new_v4(),"professional_id":Uuid::new_v4(),"service_id":Uuid::new_v4(),"starts_at":"2027-01-07T14:00:00Z","patient_id":Uuid::new_v4()}).to_string();
     assert_eq!(
         call(
             app(repo),

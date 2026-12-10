@@ -2,12 +2,20 @@ use std::sync::Arc;
 
 use bookflow_backend::{
     application::{AppointmentRepository, book},
-    domain::{BookingRequest, DomainError},
+    domain::{BookingRequest, Clock, DomainError},
     persistence::PostgresAppointmentRepository,
 };
-use chrono::{TimeZone, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use uuid::Uuid;
+
+struct FixedClock(DateTime<Utc>);
+
+impl Clock for FixedClock {
+    fn now(&self) -> DateTime<Utc> {
+        self.0
+    }
+}
 
 async fn test_pool() -> PgPool {
     let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be configured");
@@ -55,7 +63,7 @@ async fn fixture(pool: &PgPool) -> (BookingRequest, Uuid) {
             patient_id,
             professional_id,
             service_id,
-            starts_at: Utc.with_ymd_and_hms(2026, 12, 3, 14, 0, 0).unwrap(),
+            starts_at: Utc.with_ymd_and_hms(2027, 1, 7, 14, 0, 0).unwrap(),
         },
         clinic_id,
     )
@@ -130,7 +138,7 @@ async fn availability_uses_schedule_duration_and_gist_occupancy() {
             &format!("test-clinic-{clinic_id}"),
             request.professional_id,
             request.service_id,
-            "2026-12-03",
+            "2027-01-07",
         )
         .await
         .unwrap();
@@ -147,7 +155,7 @@ async fn availability_uses_schedule_duration_and_gist_occupancy() {
             &format!("test-clinic-{clinic_id}"),
             request.professional_id,
             request.service_id,
-            "2026-12-03",
+            "2027-01-07",
         )
         .await
         .unwrap();
@@ -167,7 +175,7 @@ async fn booking_rejects_inactive_resources_and_crossing_local_midnight() {
         .bind(Uuid::new_v4()).bind(request.professional_id).execute(&pool).await.unwrap();
     let repo = PostgresAppointmentRepository::new(pool.clone());
     let crossing = BookingRequest {
-        starts_at: Utc.with_ymd_and_hms(2026, 12, 3, 23, 45, 0).unwrap(),
+        starts_at: Utc.with_ymd_and_hms(2027, 1, 7, 23, 45, 0).unwrap(),
         ..request.clone()
     };
     assert!(matches!(
@@ -197,6 +205,50 @@ async fn booking_rejects_inactive_resources_and_crossing_local_midnight() {
         book(&repo, request).await,
         Err(DomainError::NotFound)
     ));
+}
+
+#[tokio::test]
+async fn availability_filters_past_slots_using_utc_across_clinic_timezones() {
+    let pool = test_pool().await;
+    let (request, clinic_id) = fixture(&pool).await;
+    sqlx::query("UPDATE clinics SET timezone = 'America/Argentina/Buenos_Aires' WHERE id = $1")
+        .bind(clinic_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO professional_schedules (id, professional_id, day_of_week, start_time, end_time) VALUES ($1,$2,4,'09:00','16:00')")
+        .bind(Uuid::new_v4()).bind(request.professional_id).execute(&pool).await.unwrap();
+    let repo = PostgresAppointmentRepository::with_clock(
+        pool,
+        Arc::new(FixedClock(
+            Utc.with_ymd_and_hms(2027, 1, 7, 15, 0, 0).unwrap(),
+        )),
+    );
+    let today = repo
+        .availability(
+            &format!("test-clinic-{clinic_id}"),
+            request.professional_id,
+            request.service_id,
+            "2027-01-07",
+        )
+        .await
+        .unwrap();
+    assert!(
+        today
+            .slots
+            .iter()
+            .all(|slot| { slot.starts_at > Utc.with_ymd_and_hms(2027, 1, 7, 15, 0, 0).unwrap() })
+    );
+    let previous = repo
+        .availability(
+            &format!("test-clinic-{clinic_id}"),
+            request.professional_id,
+            request.service_id,
+            "2027-01-06",
+        )
+        .await
+        .unwrap();
+    assert!(previous.slots.is_empty());
 }
 
 #[tokio::test]

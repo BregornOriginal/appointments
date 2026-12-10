@@ -29,6 +29,7 @@ impl IntoResponse for ApiError {
                 (StatusCode::BAD_REQUEST, "invalid_request")
             }
             DomainError::OutsideSchedule => (StatusCode::BAD_REQUEST, "outside_schedule"),
+            DomainError::AppointmentInPast => (StatusCode::BAD_REQUEST, "appointment_in_past"),
             DomainError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
             DomainError::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
         };
@@ -46,6 +47,9 @@ impl IntoResponse for ApiError {
                         "invalid_request" => "The request is invalid.".to_owned(),
                         "outside_schedule" => {
                             "The requested time is outside the professional schedule.".to_owned()
+                        }
+                        "appointment_in_past" => {
+                            "The appointment must start in the future.".to_owned()
                         }
                         _ => "An internal error occurred.".to_owned(),
                     },

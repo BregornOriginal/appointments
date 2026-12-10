@@ -159,15 +159,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const logout = useCallback(async () => {
     generation.current += 1;
     refreshRef.current = undefined;
+    const idTokenHint = client.idToken;
     client.clearToken();
     setUserId(undefined);
     setError(undefined);
     setStatus("anonymous");
     try {
+      // keycloak-js derives `id_token_hint` from its current idToken. Restore only
+      // that non-access credential for the remote end-session URL, then clear it.
+      if (idTokenHint) client.idToken = idTokenHint;
       await client.logout({ redirectUri: window.location.origin });
     } catch (cause) {
-      setStatus("error");
+      // Local access stays invalidated even when the remote end-session call fails.
+      setStatus("anonymous");
       setError(errorMessage(cause));
+    } finally {
+      client.clearToken();
     }
   }, [client]);
   const retryProvision = useCallback(() => {

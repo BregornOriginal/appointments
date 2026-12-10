@@ -2,7 +2,7 @@ use std::{future::Future, pin::Pin};
 
 use crate::domain::{
     Appointment, Availability, BookingRequest, ClinicDetail, ClinicSummary, DomainError,
-    booking_end,
+    booking_end, ensure_future,
 };
 
 pub trait AppointmentRepository: Send + Sync {
@@ -51,6 +51,15 @@ pub async fn book(
     repository: &dyn AppointmentRepository,
     request: BookingRequest,
 ) -> Result<Appointment, DomainError> {
+    book_at(repository, request, chrono::Utc::now()).await
+}
+
+pub async fn book_at(
+    repository: &dyn AppointmentRepository,
+    request: BookingRequest,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Appointment, DomainError> {
+    ensure_future(request.starts_at, now)?;
     let duration = repository
         .service_duration_and_offering(&request)
         .await?

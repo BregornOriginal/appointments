@@ -7,16 +7,21 @@ use crate::{
     application::AppointmentRepository,
     domain::{
         Appointment, AppointmentStatus, Availability, BookingRequest, ClinicDetail, ClinicSummary,
-        DomainError, ProfessionalSummary, ServiceSummary, Slot,
+        Clock, DomainError, ProfessionalSummary, ServiceSummary, Slot, SystemClock,
     },
 };
 
 pub struct PostgresAppointmentRepository {
     pool: PgPool,
+    clock: std::sync::Arc<dyn Clock>,
 }
 impl PostgresAppointmentRepository {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self::with_clock(pool, std::sync::Arc::new(SystemClock))
+    }
+
+    pub fn with_clock(pool: PgPool, clock: std::sync::Arc<dyn Clock>) -> Self {
+        Self { pool, clock }
     }
 }
 
@@ -132,11 +137,12 @@ impl AppointmentRepository for PostgresAppointmentRepository {
             }
             let duration = chrono::Duration::minutes(i64::from(service.1));
             let mut slots = Vec::new();
+            let now = self.clock.now();
             for (start, end) in merged {
                 let mut cursor = start;
                 while cursor + duration <= end {
                     let slot_end = cursor + duration;
-                    if !occupied.iter().any(|(a, b)| cursor < *b && slot_end > *a) {
+                    if cursor > now && !occupied.iter().any(|(a, b)| cursor < *b && slot_end > *a) {
                         slots.push(Slot {
                             starts_at: cursor,
                             ends_at: slot_end,
