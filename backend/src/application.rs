@@ -24,10 +24,6 @@ pub trait AppointmentRepository: Send + Sync {
         service_id: uuid::Uuid,
         date: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Availability, DomainError>> + Send + 'a>>;
-    fn find_user_id_by_external_subject<'a>(
-        &'a self,
-        external_subject: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<uuid::Uuid>, DomainError>> + Send + 'a>>;
     fn service_duration_and_offering<'a>(
         &'a self,
         request: &'a BookingRequest,

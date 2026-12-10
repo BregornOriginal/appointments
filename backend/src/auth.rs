@@ -9,6 +9,8 @@ use axum::{
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use serde::{Deserialize, Serialize};
 
+use crate::identity::{ExternalIdentity, IdentityIssuer, IdentitySubject};
+
 #[derive(Clone)]
 pub struct AuthConfig {
     pub secret: Arc<[u8]>,
@@ -26,7 +28,7 @@ pub struct Claims {
 
 #[derive(Clone)]
 pub struct AuthenticatedIdentity {
-    pub external_subject: String,
+    pub external: ExternalIdentity,
 }
 
 pub struct AuthRejection {
@@ -104,14 +106,14 @@ where
         .map_err(|_| {
             AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
         })?;
-        if token.claims.sub.trim().is_empty() {
-            return Err(AuthRejection::unauthorized(
-                "invalid_credentials",
-                "Credentials are invalid",
-            ));
-        }
+        let issuer = IdentityIssuer::try_from(token.claims.iss.as_str()).map_err(|_| {
+            AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
+        })?;
+        let subject = IdentitySubject::try_from(token.claims.sub.as_str()).map_err(|_| {
+            AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
+        })?;
         Ok(Self {
-            external_subject: token.claims.sub,
+            external: ExternalIdentity::new(issuer, subject),
         })
     }
 }

@@ -157,19 +157,6 @@ impl AppointmentRepository for PostgresAppointmentRepository {
             })
         })
     }
-    fn find_user_id_by_external_subject<'a>(
-        &'a self,
-        external_subject: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Uuid>, DomainError>> + Send + 'a>> {
-        Box::pin(async move {
-            sqlx::query_scalar("SELECT id FROM users WHERE external_subject = $1")
-                .bind(external_subject)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|_| DomainError::Internal)
-        })
-    }
-
     fn service_duration_and_offering<'a>(
         &'a self,
         request: &'a BookingRequest,

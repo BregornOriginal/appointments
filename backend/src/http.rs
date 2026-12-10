@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State, rejection::JsonRejection},
+    extract::{Extension, Path, Query, State, rejection::JsonRejection},
     http::StatusCode,
     routing::get,
 };
@@ -15,14 +15,12 @@ use crate::{
     auth::AuthenticatedIdentity,
     domain::{Availability, BookingRequest, ClinicDetail, ClinicSummary},
     error::ApiError,
+    identity::{IdentityError, IdentityRepository},
 };
 
 type Repository = Arc<dyn AppointmentRepository>;
 
-#[derive(Clone)]
-pub struct AuthenticatedPatient(pub Uuid);
-
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateAppointmentRequest {
     clinic_id: Uuid,
@@ -35,7 +33,11 @@ struct Health {
     status: &'static str,
 }
 
-pub fn router(repository: Repository, auth: crate::auth::AuthConfig) -> Router {
+pub fn router(
+    repository: Repository,
+    identity_repository: Arc<dyn IdentityRepository>,
+    auth: crate::auth::AuthConfig,
+) -> Router {
     Router::new()
         .route("/health", get(health))
         .route(
@@ -46,6 +48,7 @@ pub fn router(repository: Repository, auth: crate::auth::AuthConfig) -> Router {
         .route("/api/v1/clinics/{slug}", get(get_clinic))
         .route("/api/v1/clinics/{slug}/availability", get(get_availability))
         .layer(axum::Extension(auth))
+        .layer(axum::Extension(identity_repository))
         .with_state(repository)
 }
 
@@ -91,16 +94,13 @@ async fn health() -> Json<Health> {
 
 async fn create_appointment(
     State(repository): State<Repository>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
     patient: AuthenticatedIdentity,
     payload: Result<Json<CreateAppointmentRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<crate::domain::Appointment>), ApiError> {
     let Json(payload) =
         payload.map_err(|_| ApiError(crate::domain::DomainError::InvalidRequest))?;
-    let patient_id = repository
-        .find_user_id_by_external_subject(&patient.external_subject)
-        .await
-        .map_err(ApiError)?
-        .ok_or(ApiError(crate::domain::DomainError::Forbidden))?;
+    let patient_id = resolve_user_id(identity_repository.as_ref(), &patient).await?;
     let booking = BookingRequest {
         clinic_id: payload.clinic_id,
         patient_id,
@@ -114,16 +114,29 @@ async fn create_appointment(
 
 async fn list_appointments(
     State(repository): State<Repository>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
     patient: AuthenticatedIdentity,
 ) -> Result<Json<Vec<crate::domain::Appointment>>, ApiError> {
-    let patient_id = repository
-        .find_user_id_by_external_subject(&patient.external_subject)
-        .await
-        .map_err(ApiError)?
-        .ok_or(ApiError(crate::domain::DomainError::Forbidden))?;
+    let patient_id = resolve_user_id(identity_repository.as_ref(), &patient).await?;
     repository
         .list_appointments_for_user(patient_id)
         .await
         .map(Json)
         .map_err(ApiError)
+}
+
+async fn resolve_user_id(
+    repository: &dyn IdentityRepository,
+    identity: &AuthenticatedIdentity,
+) -> Result<uuid::Uuid, ApiError> {
+    repository
+        .find_user_id(&identity.external)
+        .await
+        .map_err(|error| match error {
+            IdentityError::Persistence | IdentityError::IncompatibleBackfill { .. } => {
+                ApiError(crate::domain::DomainError::Internal)
+            }
+        })?
+        .map(|user_id| user_id.as_uuid())
+        .ok_or(ApiError(crate::domain::DomainError::Forbidden))
 }

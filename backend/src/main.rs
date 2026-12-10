@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use bookflow_backend::{
-    auth::AuthConfig, config::Config, http::router, persistence::PostgresAppointmentRepository,
+    auth::AuthConfig, config::Config, http::router, identity::PostgresIdentityRepository,
+    persistence::PostgresAppointmentRepository,
 };
 use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
@@ -18,7 +19,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
     let app = router(
-        Arc::new(PostgresAppointmentRepository::new(pool)),
+        Arc::new(PostgresAppointmentRepository::new(pool.clone())),
+        Arc::new(PostgresIdentityRepository::new(pool)),
         AuthConfig {
             secret: Arc::from(config.auth_secret.clone().into_bytes()),
             issuer: config.auth_issuer.clone(),

@@ -17,6 +17,7 @@ use bookflow_backend::{
         DomainError,
     },
     http::router,
+    identity::{ExternalIdentity, IdentityError, IdentityRepository, UserId},
 };
 use chrono::{Duration, Utc};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -41,6 +42,7 @@ fn token(sub: Option<&str>, issuer: &str, audience: &str, exp: usize) -> String 
 enum Mode {
     Conflict,
     Internal,
+    IdentityPersistence,
 }
 
 #[derive(Clone)]
@@ -48,6 +50,26 @@ struct FakeRepo {
     user: Option<Uuid>,
     mode: Option<Mode>,
     captured: Arc<Mutex<Option<Uuid>>>,
+    captured_identity: Arc<Mutex<Option<(String, String)>>>,
+}
+
+impl IdentityRepository for FakeRepo {
+    fn find_user_id<'a>(
+        &'a self,
+        identity: &'a ExternalIdentity,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<UserId>, IdentityError>> + Send + 'a>> {
+        if matches!(self.mode, Some(Mode::IdentityPersistence)) {
+            return Box::pin(async { Err(IdentityError::Persistence) });
+        }
+        let user = self.user;
+        let captured = self.captured_identity.clone();
+        let issuer = identity.issuer().as_str().to_owned();
+        let subject = identity.subject().as_str().to_owned();
+        Box::pin(async move {
+            *captured.lock().unwrap() = Some((issuer, subject));
+            Ok(user.map(UserId::new))
+        })
+    }
 }
 impl AppointmentRepository for FakeRepo {
     fn list_appointments_for_user<'a>(
@@ -104,13 +126,6 @@ impl AppointmentRepository for FakeRepo {
             })
         })
     }
-    fn find_user_id_by_external_subject<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Uuid>, DomainError>> + Send + 'a>> {
-        let v = self.user;
-        Box::pin(async move { Ok(v) })
-    }
     fn service_duration_and_offering<'a>(
         &'a self,
         _: &'a BookingRequest,
@@ -118,6 +133,7 @@ impl AppointmentRepository for FakeRepo {
         let e = self.mode.and_then(|e| match e {
             Mode::Conflict => None,
             Mode::Internal => Some(DomainError::Internal),
+            Mode::IdentityPersistence => None,
         });
         Box::pin(async move {
             if let Some(e) = e {
@@ -135,6 +151,7 @@ impl AppointmentRepository for FakeRepo {
         let mode = self.mode.map(|e| match e {
             Mode::Conflict => DomainError::AppointmentConflict,
             Mode::Internal => DomainError::Internal,
+            Mode::IdentityPersistence => DomainError::Internal,
         });
         let c = self.captured.clone();
         Box::pin(async move {
@@ -158,6 +175,7 @@ impl AppointmentRepository for FakeRepo {
 
 fn app(repo: FakeRepo) -> Router {
     router(
+        Arc::new(repo.clone()),
         Arc::new(repo),
         AuthConfig {
             secret: Arc::from(SECRET),
@@ -176,6 +194,7 @@ async fn public_catalog_routes_use_the_real_router() {
         user: None,
         mode: None,
         captured: Arc::new(Mutex::new(None)),
+        captured_identity: Arc::new(Mutex::new(None)),
     };
     let response = app(repo.clone())
         .oneshot(
@@ -211,6 +230,7 @@ async fn authentication_and_booking_contract() {
         user: Some(uid),
         mode: None,
         captured: Arc::new(Mutex::new(None)),
+        captured_identity: Arc::new(Mutex::new(None)),
     };
     let valid = token(
         Some("patient-1"),
@@ -223,6 +243,10 @@ async fn authentication_and_booking_contract() {
         StatusCode::CREATED
     );
     assert_eq!(*repo.captured.lock().unwrap(), Some(uid));
+    assert_eq!(
+        *repo.captured_identity.lock().unwrap(),
+        Some((ISSUER.into(), "patient-1".into()))
+    );
     assert_eq!(
         call(app(repo.clone()), None, body()).await,
         StatusCode::UNAUTHORIZED
@@ -237,6 +261,7 @@ async fn authentication_and_booking_contract() {
         call(app(repo.clone()), Some(bad), body()).await,
         StatusCode::UNAUTHORIZED
     );
+    assert!(repo.captured_identity.lock().unwrap().is_some());
     assert_eq!(
         call(
             app(repo.clone()),
@@ -274,6 +299,24 @@ async fn authentication_and_booking_contract() {
         call(app(repo.clone()), Some(missing_claim), body()).await,
         StatusCode::UNAUTHORIZED
     );
+    for subject in ["", "   "] {
+        let invalid_repo = FakeRepo {
+            user: Some(uid),
+            mode: None,
+            captured: Arc::new(Mutex::new(None)),
+            captured_identity: Arc::new(Mutex::new(None)),
+        };
+        assert_eq!(
+            call(
+                app(invalid_repo.clone()),
+                Some(token(Some(subject), ISSUER, AUDIENCE, 9999999999)),
+                body()
+            )
+            .await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert!(invalid_repo.captured_identity.lock().unwrap().is_none());
+    }
     assert_eq!(
         call(app(repo.clone()), Some("x".repeat(9000)), body()).await,
         StatusCode::UNAUTHORIZED
@@ -312,11 +355,48 @@ async fn authentication_and_booking_contract() {
 }
 
 #[tokio::test]
+async fn identity_persistence_errors_are_internal_and_do_not_book() {
+    let repo = FakeRepo {
+        user: Some(Uuid::new_v4()),
+        mode: Some(Mode::IdentityPersistence),
+        captured: Arc::new(Mutex::new(None)),
+        captured_identity: Arc::new(Mutex::new(None)),
+    };
+    let response = app(repo.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/appointments")
+                .header("content-type", "application/json")
+                .header(
+                    "authorization",
+                    format!(
+                        "Bearer {}",
+                        token(Some("patient-1"), ISSUER, AUDIENCE, 9999999999)
+                    ),
+                )
+                .body(Body::from(body()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024)
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("internal_error"));
+    assert!(!text.contains("Persistence"));
+    assert!(repo.captured.lock().unwrap().is_none());
+}
+
+#[tokio::test]
 async fn service_conflict_and_internal_errors_are_mapped() {
     let base = FakeRepo {
         user: Some(Uuid::new_v4()),
         mode: Some(Mode::Conflict),
         captured: Arc::new(Mutex::new(None)),
+        captured_identity: Arc::new(Mutex::new(None)),
     };
     let t = token(Some("p"), ISSUER, AUDIENCE, 9999999999);
     assert_eq!(
@@ -327,6 +407,7 @@ async fn service_conflict_and_internal_errors_are_mapped() {
         user: Some(Uuid::new_v4()),
         mode: Some(Mode::Internal),
         captured: Arc::new(Mutex::new(None)),
+        captured_identity: Arc::new(Mutex::new(None)),
     };
     let r = app(internal)
         .oneshot(
@@ -362,6 +443,7 @@ async fn rejects_jwt_signed_with_algorithm_other_than_hs256() {
         user: Some(Uuid::new_v4()),
         mode: None,
         captured: Arc::new(Mutex::new(None)),
+        captured_identity: Arc::new(Mutex::new(None)),
     };
 
     assert_eq!(

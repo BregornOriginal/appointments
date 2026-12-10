@@ -5,16 +5,24 @@ use axum::{
     http::{Request, StatusCode},
 };
 use bookflow_backend::{
-    auth::AuthConfig, http::router, persistence::PostgresAppointmentRepository,
+    auth::AuthConfig, http::router, identity::PostgresIdentityRepository,
+    persistence::PostgresAppointmentRepository,
 };
 use chrono::Utc;
 use jsonwebtoken::{EncodingKey, Header, encode};
+use serde::Deserialize;
 use serde_json::json;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tower::ServiceExt;
 use uuid::Uuid;
 
 const SECRET: &[u8] = b"integration-secret-long-enough-for-hs256";
+
+#[derive(Deserialize)]
+struct AppointmentResponse {
+    id: Uuid,
+    patient_id: Uuid,
+}
 
 async fn pool() -> PgPool {
     let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be configured");
@@ -31,6 +39,121 @@ async fn pool() -> PgPool {
         .expect("PostgreSQL migrations failed");
 
     pool
+}
+
+#[tokio::test]
+async fn authenticated_appointments_are_isolated_by_resolved_user() {
+    let pool = pool().await;
+    let clinic = Uuid::new_v4();
+    let professional = Uuid::new_v4();
+    let service = Uuid::new_v4();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let legacy = Uuid::new_v4();
+    let first_subject = format!("first-{first}");
+    let second_subject = format!("second-{second}");
+    let legacy_subject = format!("legacy-{legacy}");
+    sqlx::query("INSERT INTO users (id, external_subject) VALUES ($1,$2),($3,$4),($5,$6)")
+        .bind(first)
+        .bind(&first_subject)
+        .bind(second)
+        .bind(&second_subject)
+        .bind(legacy)
+        .bind(&legacy_subject)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO user_auth_identities (issuer, subject, user_id) VALUES ('bookflow-tests',$1,$2),('bookflow-tests',$3,$4)")
+        .bind(&first_subject).bind(first).bind(&second_subject).bind(second)
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO clinics (id, slug, name, timezone, publication_status) VALUES ($1,$2,'Isolation Clinic','UTC','published')")
+        .bind(clinic).bind(format!("isolation-{clinic}")).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO professionals (id, clinic_id, display_name, active) VALUES ($1,$2,'Dr Isolation',true)")
+        .bind(professional).bind(clinic).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO services (id, clinic_id, name, duration_minutes, price_cents, active) VALUES ($1,$2,'Consultation',30,100,true)")
+        .bind(service).bind(clinic).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO professional_services (professional_id, clinic_id, service_id) VALUES ($1,$2,$3)")
+        .bind(professional).bind(clinic).bind(service).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO professional_schedules (id, professional_id, day_of_week, start_time, end_time) VALUES ($1,$2,4,'13:00','16:00')")
+        .bind(Uuid::new_v4()).bind(professional).execute(&pool).await.unwrap();
+    let app = router(
+        Arc::new(PostgresAppointmentRepository::new(pool.clone())),
+        Arc::new(PostgresIdentityRepository::new(pool.clone())),
+        AuthConfig {
+            secret: Arc::from(SECRET),
+            issuer: "bookflow-tests".into(),
+            audience: "bookflow-api".into(),
+        },
+    );
+    let create = |subject: &str, start: &str| {
+        request(
+            app.clone(), "POST", "/api/v1/appointments",
+            Some(json!({"clinic_id":clinic,"professional_id":professional,"service_id":service,"starts_at":start}).to_string()),
+            Some(token(subject)),
+        )
+    };
+    let first_response = create(&first_subject, "2026-12-03T13:00:00Z").await;
+    let second_response = create(&second_subject, "2026-12-03T14:00:00Z").await;
+    assert_eq!(first_response.status(), StatusCode::CREATED);
+    assert_eq!(second_response.status(), StatusCode::CREATED);
+    let first_appointment: AppointmentResponse = serde_json::from_slice(
+        &axum::body::to_bytes(first_response.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let second_appointment: AppointmentResponse = serde_json::from_slice(
+        &axum::body::to_bytes(second_response.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(first_appointment.patient_id, first);
+    assert_eq!(second_appointment.patient_id, second);
+    for (subject, own_id, other_id) in [
+        (&first_subject, first_appointment.id, second_appointment.id),
+        (&second_subject, second_appointment.id, first_appointment.id),
+    ] {
+        let response = request(
+            app.clone(),
+            "GET",
+            "/api/v1/appointments",
+            None,
+            Some(token(subject)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let appointments: Vec<AppointmentResponse> = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            appointments
+                .iter()
+                .map(|appointment| appointment.id)
+                .collect::<Vec<_>>(),
+            vec![own_id]
+        );
+        assert!(
+            !appointments
+                .iter()
+                .any(|appointment| appointment.id == other_id)
+        );
+    }
+    assert_eq!(
+        request(
+            app,
+            "GET",
+            "/api/v1/appointments",
+            None,
+            Some(token(&legacy_subject))
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
 }
 
 fn token(subject: &str) -> String {
@@ -72,6 +195,8 @@ async fn catalog_availability_and_authenticated_booking_are_verified_over_http()
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query("INSERT INTO user_auth_identities (issuer, subject, user_id) VALUES ('bookflow-tests',$1,$2)")
+        .bind(&subject).bind(patient).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO clinics (id, slug, name, timezone, publication_status) VALUES ($1,$2,'Integration Clinic','UTC','published')").bind(clinic).bind(&slug).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO professionals (id, clinic_id, display_name, active) VALUES ($1,$2,'Dr. Integration',true)").bind(professional).bind(clinic).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO services (id, clinic_id, name, duration_minutes, price_cents, active) VALUES ($1,$2,'Consultation',30,100,true)").bind(service).bind(clinic).execute(&pool).await.unwrap();
@@ -80,6 +205,7 @@ async fn catalog_availability_and_authenticated_booking_are_verified_over_http()
     let repo = Arc::new(PostgresAppointmentRepository::new(pool.clone()));
     let app = router(
         repo,
+        Arc::new(PostgresIdentityRepository::new(pool.clone())),
         AuthConfig {
             secret: Arc::from(SECRET),
             issuer: "bookflow-tests".into(),
@@ -203,6 +329,8 @@ async fn authenticated_booking_outside_schedule_returns_400_without_persistence(
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query("INSERT INTO user_auth_identities (issuer, subject, user_id) VALUES ('bookflow-tests',$1,$2)")
+        .bind(&subject).bind(patient).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO clinics (id, slug, name, timezone, publication_status) VALUES ($1,$2,'Outside Clinic','UTC','published')").bind(clinic).bind(&slug).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO professionals (id, clinic_id, display_name, active) VALUES ($1,$2,'Dr. Outside',true)").bind(professional).bind(clinic).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO services (id, clinic_id, name, duration_minutes, price_cents, active) VALUES ($1,$2,'Consultation',30,100,true)").bind(service).bind(clinic).execute(&pool).await.unwrap();
@@ -215,6 +343,7 @@ async fn authenticated_booking_outside_schedule_returns_400_without_persistence(
         .unwrap();
     let app = router(
         Arc::new(PostgresAppointmentRepository::new(pool.clone())),
+        Arc::new(PostgresIdentityRepository::new(pool.clone())),
         AuthConfig {
             secret: Arc::from(SECRET),
             issuer: "bookflow-tests".into(),
@@ -258,6 +387,8 @@ async fn inactive_service_and_schedule_boundary_are_rejected_without_persistence
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query("INSERT INTO user_auth_identities (issuer, subject, user_id) VALUES ('bookflow-tests',$1,$2)")
+        .bind(&subject).bind(patient).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO clinics (id, slug, name, timezone, publication_status) VALUES ($1,$2,'Regression Clinic','UTC','published')").bind(clinic).bind(&slug).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO professionals (id, clinic_id, display_name, active) VALUES ($1,$2,'Regression Professional',true)").bind(professional).bind(clinic).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO services (id, clinic_id, name, duration_minutes, price_cents, active) VALUES ($1,$2,'Regression Service',30,100,false)").bind(service).bind(clinic).execute(&pool).await.unwrap();
@@ -265,6 +396,7 @@ async fn inactive_service_and_schedule_boundary_are_rejected_without_persistence
     sqlx::query("INSERT INTO professional_schedules (id, professional_id, day_of_week, start_time, end_time) VALUES ($1,$2,4,'13:00','16:00')").bind(Uuid::new_v4()).bind(professional).execute(&pool).await.unwrap();
     let app = router(
         Arc::new(PostgresAppointmentRepository::new(pool.clone())),
+        Arc::new(PostgresIdentityRepository::new(pool.clone())),
         AuthConfig {
             secret: Arc::from(SECRET),
             issuer: "bookflow-tests".into(),
