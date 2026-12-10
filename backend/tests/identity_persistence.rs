@@ -199,6 +199,31 @@ async fn provisioning_is_idempotent_and_does_not_use_legacy_subject_column() {
 }
 
 #[tokio::test]
+async fn provisioning_same_subject_with_different_issuers_creates_distinct_users() {
+    let db = database(true).await;
+    let repository = PostgresIdentityRepository::new(db.pool.clone());
+    let first = repository
+        .provision_identity(&identity("issuer-a", "shared-subject"))
+        .await
+        .unwrap();
+    let second = repository
+        .provision_identity(&identity("issuer-b", "shared-subject"))
+        .await
+        .unwrap();
+    assert!(first.created);
+    assert!(second.created);
+    assert_ne!(first.user_id, second.user_id);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM user_auth_identities WHERE subject = 'shared-subject'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 2);
+    db.cleanup().await;
+}
+
+#[tokio::test]
 async fn concurrent_provisioning_creates_one_user_and_one_link() {
     let db = database(true).await;
     let repository = PostgresIdentityRepository::new(db.pool.clone());
@@ -273,7 +298,7 @@ async fn legacy_reconciliation_requires_same_user_and_allows_authorized_other_su
             .await,
         Err(IdentityError::IncompatibleBackfill { .. })
     ));
-    sqlx::query("INSERT INTO user_auth_identities (issuer, subject, user_id) VALUES ('issuer', 'legacy-subject', $1)")
+    sqlx::query("INSERT INTO user_auth_identities (issuer, subject, user_id) VALUES ('issuer', 'authorized-subject', $1)")
         .bind(legacy).execute(&db.pool).await.unwrap();
     let provisioned = repository
         .provision_identity(&identity("new", "subject"))
@@ -354,6 +379,9 @@ async fn real_router_provisions_only_from_validated_jwt_identity() {
         let body = body.to_owned();
         async move {
             let mut request = Request::builder().method(method.as_str()).uri(uri);
+            if method == "POST" {
+                request = request.header("content-type", "application/json");
+            }
             if let Some(auth) = auth {
                 request = request.header("authorization", format!("Bearer {auth}"));
             }
@@ -412,6 +440,21 @@ async fn real_router_provisions_only_from_validated_jwt_identity() {
     )
     .await;
     assert_eq!(me.status(), axum::http::StatusCode::OK);
+    let me_body: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(me.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(me_body["user_id"], first_id);
+    let persisted: Uuid = sqlx::query_scalar(
+        "SELECT user_id FROM user_auth_identities WHERE issuer = 'bookflow-tests' AND subject = 'patient-1'",
+    ).fetch_one(&db.pool).await.unwrap();
+    assert_eq!(persisted.to_string(), first_id.as_str().unwrap());
+    let users_before_invalid: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let links_before_invalid: i64 = sqlx::query_scalar("SELECT count(*) FROM user_auth_identities")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
     let invalid = call(
         app.clone(),
         "POST",
@@ -421,17 +464,25 @@ async fn real_router_provisions_only_from_validated_jwt_identity() {
     )
     .await;
     assert_eq!(invalid.status(), axum::http::StatusCode::UNAUTHORIZED);
-    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+    let users_after_invalid: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
         .fetch_one(&db.pool)
         .await
         .unwrap();
+    let links_after_invalid: i64 = sqlx::query_scalar("SELECT count(*) FROM user_auth_identities")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        (users_before_invalid, links_before_invalid),
+        (users_after_invalid, links_after_invalid)
+    );
     let booking = call(app, "POST", "/api/v1/appointments", Some(token("unlinked-booking")), r#"{"clinic_id":"00000000-0000-0000-0000-000000000001","professional_id":"00000000-0000-0000-0000-000000000002","service_id":"00000000-0000-0000-0000-000000000003","starts_at":"2026-12-03T14:00:00Z"}"#).await;
-    assert_ne!(booking.status(), axum::http::StatusCode::CREATED);
+    assert_eq!(booking.status(), axum::http::StatusCode::FORBIDDEN);
     let after: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
         .fetch_one(&db.pool)
         .await
         .unwrap();
-    assert_eq!(before, after);
+    assert_eq!(users_after_invalid, after);
     db.cleanup().await;
 }
 

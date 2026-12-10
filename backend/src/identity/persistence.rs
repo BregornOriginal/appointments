@@ -71,8 +71,7 @@ impl IdentityRepository for PostgresIdentityRepository {
                  WHERE external_subject IS NOT NULL
                    AND NOT EXISTS (
                        SELECT 1 FROM user_auth_identities i
-                       WHERE i.subject = users.external_subject
-                         AND i.user_id = users.id
+                       WHERE i.user_id = users.id
                    )
                  LIMIT 1",
             )
