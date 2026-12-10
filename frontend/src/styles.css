@@ -9,6 +9,52 @@ body {
 .app {
   margin: 2rem;
 }
+.profile-form {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 32rem;
+}
+.profile-form fieldset {
+  border: 1px solid #cbd5e1;
+  border-radius: 0.5rem;
+  padding: 1rem;
+  display: grid;
+  gap: 0.75rem;
+}
+.profile-form legend {
+  font-weight: 700;
+  padding: 0 0.35rem;
+}
+.profile-form label {
+  color: #334155;
+  font-weight: 600;
+}
+.profile-form input,
+.profile-form select {
+  border: 1px solid #94a3b8;
+  border-radius: 0.35rem;
+  padding: 0.5rem;
+  font: inherit;
+}
+.profile-form button {
+  margin-right: 0.5rem;
+  padding: 0.5rem 0.8rem;
+}
+.required {
+  color: #b91c1c;
+  font-weight: 400;
+}
+.field-error {
+  color: #b91c1c;
+  font-size: 0.875rem;
+}
+.profile-form label {
+  display: grid;
+  gap: 0.25rem;
+}
+.profile-form input {
+  padding: 0.45rem;
+}
 .modal-backdrop {
   position: fixed;
   inset: 0;

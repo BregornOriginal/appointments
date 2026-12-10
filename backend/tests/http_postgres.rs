@@ -360,6 +360,108 @@ async fn catalog_availability_and_authenticated_booking_are_verified_over_http()
 }
 
 #[tokio::test]
+async fn patient_profile_http_lifecycle_is_persistent_and_isolated() {
+    let pool = pool().await;
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let first_subject = format!("profile-first-{first}");
+    let second_subject = format!("profile-second-{second}");
+    sqlx::query("INSERT INTO users (id, external_subject) VALUES ($1,$2),($3,$4)")
+        .bind(first)
+        .bind(&first_subject)
+        .bind(second)
+        .bind(&second_subject)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO user_auth_identities (issuer, subject, user_id) VALUES ('bookflow-tests',$1,$2),('bookflow-tests',$3,$4)")
+        .bind(&first_subject).bind(first).bind(&second_subject).bind(second)
+        .execute(&pool).await.unwrap();
+    let app = router(
+        Arc::new(PostgresAppointmentRepository::new(pool.clone())),
+        Arc::new(PostgresIdentityRepository::new(pool.clone())),
+        AuthConfig {
+            keys: Arc::new(HashMap::from([(
+                "bookflow-static".into(),
+                jsonwebtoken::DecodingKey::from_rsa_pem(PUBLIC_KEY).unwrap(),
+            )])),
+            issuer: "bookflow-tests".into(),
+            audience: "bookflow-api".into(),
+            discovery_url: "http://127.0.0.1:1".into(),
+            provider: None,
+            auth_allow_http: false,
+            auth_allowed_jwks_origin: None,
+        },
+    );
+    assert_eq!(
+        request(
+            app.clone(),
+            "GET",
+            "/api/v1/me/profile",
+            None,
+            Some(token(&first_subject))
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    let body = json!({"first_name":"Ana","last_name":"Pérez","contact_email":"ana@example.com"})
+        .to_string();
+    assert_eq!(
+        request(
+            app.clone(),
+            "PUT",
+            "/api/v1/me/profile",
+            Some(body),
+            Some(token(&first_subject))
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let response = request(
+        app.clone(),
+        "GET",
+        "/api/v1/me/profile",
+        None,
+        Some(token(&first_subject)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let value: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(value["first_name"], "Ana");
+    assert_eq!(
+        request(
+            app.clone(),
+            "PUT",
+            "/api/v1/me/profile",
+            Some(json!({"first_name":"Ana Updated","last_name":"Pérez"}).to_string()),
+            Some(token(&first_subject))
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(
+            app,
+            "GET",
+            "/api/v1/me/profile",
+            None,
+            Some(token(&second_subject))
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
 async fn authenticated_booking_outside_schedule_returns_400_without_persistence() {
     let pool = pool().await;
     let suffix = Uuid::new_v4();

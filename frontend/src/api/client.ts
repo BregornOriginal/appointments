@@ -6,6 +6,7 @@ import type {
   CreateAppointmentRequest,
 } from "../types/appointments";
 import { accessToken, invalidateSessionIfCurrent } from "../auth/authClient";
+import type { PatientProfile, PatientProfileInput } from "../types/profile";
 
 export class ApiError extends Error {
   constructor(
@@ -69,6 +70,18 @@ export async function createAppointment(request: CreateAppointmentRequest): Prom
       headers: authenticated.headers,
       body: JSON.stringify(request),
     },
+    authenticated.token,
+  );
+}
+export async function getProfile(): Promise<PatientProfile> {
+  const authenticated = await auth();
+  return api("/me/profile", { headers: authenticated.headers }, authenticated.token);
+}
+export async function saveProfile(input: PatientProfileInput): Promise<PatientProfile> {
+  const authenticated = await auth();
+  return api(
+    "/me/profile",
+    { method: "PUT", headers: authenticated.headers, body: JSON.stringify(input) },
     authenticated.token,
   );
 }

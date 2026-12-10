@@ -9,11 +9,55 @@ import {
   getClinic,
   listAppointments,
   listClinics,
+  getProfile,
+  saveProfile,
 } from "../api/client";
+import type { PatientProfileInput } from "../types/profile";
+
+const profileLabels = {
+  first_name: "Nombre",
+  last_name: "Apellido",
+  document_type: "Tipo de documento",
+  document_number: "Nro. de documento",
+  birth_date: "Fecha de nacimiento",
+  contact_email: "Correo electrónico",
+  phone: "Teléfono",
+  province: "Provincia",
+  city: "Localidad",
+} as const;
+const documentTypes = ["DNI", "Pasaporte", "Cédula de identidad", "Otro"];
+const provinces = [
+  "Buenos Aires",
+  "Catamarca",
+  "Chaco",
+  "Chubut",
+  "CABA",
+  "Córdoba",
+  "Corrientes",
+  "Entre Ríos",
+  "Formosa",
+  "Jujuy",
+  "La Pampa",
+  "La Rioja",
+  "Mendoza",
+  "Misiones",
+  "Neuquén",
+  "Río Negro",
+  "Salta",
+  "San Juan",
+  "San Luis",
+  "Santa Cruz",
+  "Santa Fe",
+  "Santiago del Estero",
+  "Tierra del Fuego",
+  "Tucumán",
+  "Otro",
+];
 import type { Appointment, Availability, ClinicDetail, ClinicSummary } from "../types/appointments";
 
 export function App() {
   const auth = useAuth();
+  const { status: authStatus, userId: authUserId, getToken } = auth;
   const [clinics, setClinics] = useState<ClinicSummary[]>([]);
   const [clinic, setClinic] = useState<ClinicDetail>();
   const [slug, setSlug] = useState("");
@@ -33,6 +77,13 @@ export function App() {
   const previousUser = useRef<string | undefined>(undefined);
   const privatePending = useRef(0);
   const reservationPendingRef = useRef(false);
+  const [profile, setProfile] = useState<PatientProfileInput>();
+  const [persistedProfile, setPersistedProfile] = useState<PatientProfileInput>();
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileError, setProfileError] = useState("");
+  const [profileMessage, setProfileMessage] = useState("");
+  const [profileFieldErrors, setProfileFieldErrors] = useState<Record<string, string>>({});
+  const [profileOpen, setProfileOpen] = useState(false);
   // This effect is the private-state boundary when authentication changes.
   useLayoutEffect(() => {
     bindAuth(auth);
@@ -43,6 +94,12 @@ export function App() {
     if (auth.status !== "authenticated" || userChanged) {
       privateGeneration.current += 1;
       setAppointments([]);
+      setProfile(undefined);
+      setPersistedProfile(undefined);
+      setProfileOpen(false);
+      setProfileError("");
+      setProfileMessage("");
+      setProfileFieldErrors({});
       setMessage("");
       setSelectedSlot(undefined);
       reservationPendingRef.current = false;
@@ -51,6 +108,87 @@ export function App() {
     }
     previousUser.current = auth.userId;
   }, [auth.status, auth.userId]);
+  useEffect(() => {
+    if (authStatus !== "authenticated" || !authUserId) return;
+    let active = true;
+    setProfileLoading(true);
+    Promise.resolve(getToken?.())
+      .then((token) => (token ? getProfile() : undefined))
+      .then((value) => {
+        if (value && active) {
+          const loaded = { ...value, user_id: undefined } as PatientProfileInput;
+          setProfile(loaded);
+          setPersistedProfile(loaded);
+        }
+      })
+      .catch((cause) => {
+        if (!active) return;
+        if (cause instanceof ApiError && cause.status === 404) {
+          const emptyProfile = {
+            first_name: "",
+            last_name: "",
+            document_type: null,
+            document_number: null,
+            birth_date: null,
+            contact_email: null,
+            phone: null,
+            province: null,
+            city: null,
+          };
+          setProfile(emptyProfile);
+          setPersistedProfile(emptyProfile);
+        } else setProfileError(errorText(cause));
+      })
+      .finally(() => {
+        if (active) setProfileLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [authStatus, authUserId, getToken]);
+  async function submitProfile(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!profile) return;
+    const errors: Record<string, string> = {};
+    if (!profile.first_name.trim()) errors.first_name = "El nombre es obligatorio.";
+    if (!profile.last_name.trim()) errors.last_name = "El apellido es obligatorio.";
+    if (profile.document_type && !profile.document_number)
+      errors.document_number = "Completá el número de documento.";
+    if (profile.document_type === "DNI" && !/^\d{7,8}$/.test(profile.document_number ?? ""))
+      errors.document_number = "El DNI debe tener 7 u 8 dígitos.";
+    if (
+      profile.document_type === "Pasaporte" &&
+      !/^[A-Za-z0-9]{6,20}$/.test(profile.document_number ?? "")
+    )
+      errors.document_number = "El pasaporte debe tener entre 6 y 20 caracteres alfanuméricos.";
+    if (profile.contact_email && !/^\S+@\S+\.\S+$/.test(profile.contact_email))
+      errors.contact_email = "Ingresá un correo electrónico válido.";
+    if (
+      profile.phone &&
+      (profile.phone.replace(/\D/g, "").length < 7 ||
+        profile.phone.replace(/\D/g, "").length > 15 ||
+        !/^[0-9+() .-]+$/.test(profile.phone))
+    )
+      errors.phone = "Ingresá un teléfono válido.";
+    if (profile.birth_date && profile.birth_date > new Date().toISOString().slice(0, 10))
+      errors.birth_date = "La fecha no puede ser futura.";
+    if (profile.province && !provinces.includes(profile.province))
+      errors.province = "Seleccioná una provincia válida.";
+    if (profile.city && profile.city.length > 160) errors.city = "La localidad es demasiado larga.";
+    setProfileFieldErrors(errors);
+    setProfileError(Object.keys(errors).length ? "Revisá los campos marcados." : "");
+    if (Object.keys(errors).length) return;
+    try {
+      const saved = await saveProfile(profile);
+      const savedProfile = { ...saved, user_id: undefined } as PatientProfileInput;
+      setProfile(savedProfile);
+      setPersistedProfile(savedProfile);
+      setProfileMessage("Perfil guardado.");
+      setProfileError("");
+    } catch (cause) {
+      setProfileError(errorText(cause));
+    }
+  }
   useEffect(() => {
     let active = true;
     listClinics()
@@ -174,11 +312,100 @@ export function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [selectedSlot]);
-  const selectedProfessional = clinic?.professionals.find((item) => item.id === professional);
-  const selectedService = clinic?.services.find((item) => item.id === service);
+  const selectedProfessional = clinic?.professionals?.find((item) => item.id === professional);
+  const selectedService = clinic?.services?.find((item) => item.id === service);
   return (
     <main className="app">
       <h1>BookFlow</h1>
+      <section>
+        <h3>Mi perfil</h3>
+        {auth.status !== "authenticated" ? (
+          <p>Iniciá sesión para completar tu perfil.</p>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setProfile(persistedProfile);
+                setProfileOpen(true);
+                setProfileFieldErrors({});
+                setProfileError("");
+                setProfileMessage("");
+              }}
+            >
+              {persistedProfile ? "Editar perfil" : "Abrir perfil"}
+            </button>
+            {profileOpen &&
+              (profileLoading ? (
+                <p role="status">Cargando perfil…</p>
+              ) : profile ? (
+                <form onSubmit={submitProfile} className="profile-form">
+                  <fieldset>
+                    <legend>Datos personales</legend>
+                    {(
+                      [
+                        "first_name",
+                        "last_name",
+                        "document_type",
+                        "document_number",
+                        "birth_date",
+                      ] as const
+                    ).map((field) => (
+                      <ProfileField
+                        key={field}
+                        field={field}
+                        profile={profile}
+                        setProfile={setProfile}
+                        error={profileFieldErrors[field]}
+                      />
+                    ))}
+                  </fieldset>
+                  <fieldset>
+                    <legend>Datos de contacto</legend>
+                    {(["contact_email", "phone"] as const).map((field) => (
+                      <ProfileField
+                        key={field}
+                        field={field}
+                        profile={profile}
+                        setProfile={setProfile}
+                        error={profileFieldErrors[field]}
+                      />
+                    ))}
+                  </fieldset>
+                  <fieldset>
+                    <legend>Ubicación</legend>
+                    {(["province", "city"] as const).map((field) => (
+                      <ProfileField
+                        key={field}
+                        field={field}
+                        profile={profile}
+                        setProfile={setProfile}
+                        error={profileFieldErrors[field]}
+                      />
+                    ))}
+                  </fieldset>
+                  <button type="submit">Guardar perfil</button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfile(persistedProfile);
+                      setProfileFieldErrors({});
+                      setProfileError("");
+                      setProfileMessage("");
+                      setProfileOpen(false);
+                    }}
+                  >
+                    Cancelar
+                  </button>
+                  {profileMessage && <p role="status">{profileMessage}</p>}
+                  {profileError && <p role="alert">{profileError}</p>}
+                </form>
+              ) : profileError ? (
+                <p role="alert">{profileError}</p>
+              ) : null)}
+          </>
+        )}
+      </section>
       <section>
         {auth.status === "initializing" && <p>Iniciando sesión…</p>}
         {auth.status === "provisioning" && <p>Preparando tu cuenta…</p>}
@@ -267,7 +494,7 @@ export function App() {
             </select>
           </label>
           <label>
-            Fecha
+            Fecha ({timeZoneLabel(browserTimeZone())})
             <input
               type="date"
               value={date}
@@ -290,7 +517,7 @@ export function App() {
               ) : (
                 availability.slots.map((slot) => (
                   <button key={slot.starts_at} onClick={() => selectSlot(slot)}>
-                    {formatTime(slot.starts_at, availability.timezone)} — Reservar
+                    {formatTime(slot.starts_at, browserTimeZone())} — Reservar
                   </button>
                 ))
               )}
@@ -311,8 +538,8 @@ export function App() {
           <ul>
             {appointments.map((item) => (
               <li key={item.id}>
-                {formatDateTime(item.starts_at, clinic?.summary.timezone ?? "UTC")} — {item.status}{" "}
-                ({clinic?.summary.timezone ?? "UTC"})
+                {formatDateTime(item.starts_at, browserTimeZone())} — {translateStatus(item.status)}{" "}
+                (Zona local: {browserTimeZone()})
               </li>
             ))}
           </ul>
@@ -337,16 +564,18 @@ export function App() {
               <dt>Servicio</dt>
               <dd>{selectedService.name}</dd>
               <dt>Fecha</dt>
-              <dd>{formatDate(selectedSlot.starts_at, clinic.summary.timezone)}</dd>
+              <dd>{formatDate(selectedSlot.starts_at, browserTimeZone())}</dd>
               <dt>Horario</dt>
               <dd>
-                {formatTime(selectedSlot.starts_at, clinic.summary.timezone)} —{" "}
-                {formatTime(selectedSlot.ends_at, clinic.summary.timezone)}
+                {formatTime(selectedSlot.starts_at, browserTimeZone())} —{" "}
+                {formatTime(selectedSlot.ends_at, browserTimeZone())}
               </dd>
               <dt>Duración</dt>
               <dd>{availability?.duration_minutes} minutos</dd>
               <dt>Zona horaria</dt>
-              <dd>{clinic.summary.timezone}</dd>
+              <dd>
+                Zona local del navegador: {browserTimeZone()} (clínica: {clinic.summary.timezone})
+              </dd>
             </dl>
             <div className="modal-actions">
               <button onClick={closeReservationDialog} disabled={reservationPending}>
@@ -360,6 +589,74 @@ export function App() {
         </div>
       )}
     </main>
+  );
+}
+
+function ProfileField({
+  field,
+  profile,
+  setProfile,
+  error,
+}: {
+  field: keyof PatientProfileInput;
+  profile: PatientProfileInput;
+  setProfile: (value: PatientProfileInput) => void;
+  error?: string;
+}) {
+  const id = `profile-${field}`;
+  const value = profile[field] ?? "";
+  const common = {
+    id,
+    value,
+    "aria-invalid": Boolean(error),
+    "aria-describedby": error ? `${id}-error` : undefined,
+    onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
+      setProfile({ ...profile, [field]: event.target.value || null }),
+  };
+  return (
+    <label htmlFor={id}>
+      {profileLabels[field]}
+      {["first_name", "last_name"].includes(field) && (
+        <span className="required"> (obligatorio)</span>
+      )}
+      {field === "document_type" ? (
+        <select {...common}>
+          <option value="">Sin especificar</option>
+          {documentTypes.map((item) => (
+            <option key={item} value={item}>
+              {item}
+            </option>
+          ))}
+        </select>
+      ) : field === "province" ? (
+        <select {...common}>
+          <option value="">Sin especificar</option>
+          {provinces.map((item) => (
+            <option key={item} value={item}>
+              {item}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <input
+          {...common}
+          type={
+            field === "birth_date"
+              ? "date"
+              : field === "contact_email"
+                ? "email"
+                : field === "phone"
+                  ? "tel"
+                  : "text"
+          }
+        />
+      )}
+      {error && (
+        <span id={`${id}-error`} className="field-error">
+          {error}
+        </span>
+      )}
+    </label>
   );
 }
 function errorText(error: unknown): string {
@@ -391,4 +688,25 @@ export function formatTime(instant: string, timeZone: string): string {
 
 export function formatDateTime(instant: string, timeZone: string): string {
   return `${formatDate(instant, timeZone)} ${formatTime(instant, timeZone)}`;
+}
+
+export function browserTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}
+
+export function timeZoneLabel(timeZone: string, instant = new Date().toISOString()): string {
+  const parts = new Intl.DateTimeFormat("es-AR", {
+    timeZone,
+    timeZoneName: "longOffset",
+  }).formatToParts(new Date(instant));
+  const offset = parts.find((part) => part.type === "timeZoneName")?.value ?? "UTC";
+  return ["America/Buenos_Aires", "America/Argentina/Buenos_Aires"].includes(timeZone)
+    ? "Hora argentina (UTC−3)"
+    : `${timeZone} (${offset})`;
+}
+
+export function translateStatus(status: string): string {
+  return (
+    { confirmed: "confirmado", completed: "completado", cancelled: "cancelado" }[status] ?? status
+  );
 }

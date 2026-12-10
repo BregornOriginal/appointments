@@ -9,6 +9,7 @@ use crate::{
         Appointment, AppointmentStatus, Availability, BookingRequest, ClinicDetail, ClinicSummary,
         Clock, DomainError, ProfessionalSummary, ServiceSummary, Slot, SystemClock,
     },
+    profile::PatientProfile,
 };
 
 pub struct PostgresAppointmentRepository {
@@ -26,6 +27,21 @@ impl PostgresAppointmentRepository {
 }
 
 impl AppointmentRepository for PostgresAppointmentRepository {
+    fn get_profile<'a>(
+        &'a self,
+        user_id: Uuid,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<PatientProfile>, DomainError>> + Send + 'a>>
+    {
+        <Self as crate::application::PatientProfileRepository>::get_profile(self, user_id)
+    }
+
+    fn save_profile<'a>(
+        &'a self,
+        profile: PatientProfile,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, DomainError>> + Send + 'a>> {
+        <Self as crate::application::PatientProfileRepository>::save_profile(self, profile)
+    }
+
     fn list_appointments_for_user<'a>(
         &'a self,
         patient_id: Uuid,
@@ -257,6 +273,36 @@ impl AppointmentRepository for PostgresAppointmentRepository {
                 .map_err(|error| classify_insert_error(&error))
             })
             .await
+        })
+    }
+}
+
+impl crate::application::PatientProfileRepository for PostgresAppointmentRepository {
+    fn get_profile<'a>(
+        &'a self,
+        user_id: Uuid,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<PatientProfile>, DomainError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            sqlx::query_as::<_, (Uuid,String,String,Option<String>,Option<String>,Option<chrono::NaiveDate>,Option<String>,Option<String>,Option<String>,Option<String>)>("SELECT user_id, first_name, last_name, document_type, document_number, birth_date, contact_email, phone, province, city FROM patient_profiles WHERE user_id=$1")
+                .bind(user_id).fetch_optional(&self.pool).await.map_err(|_| DomainError::Internal).map(|row| row.map(|(user_id,first_name,last_name,document_type,document_number,birth_date,contact_email,phone,province,city)| PatientProfile { user_id: crate::identity::UserId::new(user_id), first_name,last_name,document_type,document_number,birth_date,contact_email,phone,province,city }))
+        })
+    }
+    fn save_profile<'a>(
+        &'a self,
+        profile: PatientProfile,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, DomainError>> + Send + 'a>> {
+        Box::pin(async move {
+            let exists = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM patient_profiles WHERE user_id=$1)",
+            )
+            .bind(profile.user_id.as_uuid())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|_| DomainError::Internal)?;
+            sqlx::query("INSERT INTO patient_profiles (user_id,first_name,last_name,document_type,document_number,birth_date,contact_email,phone,province,city) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (user_id) DO UPDATE SET first_name=EXCLUDED.first_name,last_name=EXCLUDED.last_name,document_type=EXCLUDED.document_type,document_number=EXCLUDED.document_number,birth_date=EXCLUDED.birth_date,contact_email=EXCLUDED.contact_email,phone=EXCLUDED.phone,province=EXCLUDED.province,city=EXCLUDED.city,updated_at=now()")
+                .bind(profile.user_id.as_uuid()).bind(profile.first_name).bind(profile.last_name).bind(profile.document_type).bind(profile.document_number).bind(profile.birth_date).bind(profile.contact_email).bind(profile.phone).bind(profile.province).bind(profile.city).execute(&self.pool).await.map_err(|_| DomainError::Internal)?;
+            Ok(!exists)
         })
     }
 }

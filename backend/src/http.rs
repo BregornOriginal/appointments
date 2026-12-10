@@ -15,7 +15,8 @@ use crate::{
     auth::AuthenticatedIdentity,
     domain::{Availability, BookingRequest, ClinicDetail, ClinicSummary},
     error::ApiError,
-    identity::{IdentityError, IdentityRepository},
+    identity::{IdentityError, IdentityRepository, UserId},
+    profile::{PatientProfile, PatientProfileInput},
 };
 
 type Repository = Arc<dyn AppointmentRepository>;
@@ -41,6 +42,7 @@ pub fn router(
     Router::new()
         .route("/health", get(health))
         .route("/api/v1/me", get(me))
+        .route("/api/v1/me/profile", get(get_profile).put(put_profile))
         .route("/api/v1/me/provision", axum::routing::post(provision_me))
         .route(
             "/api/v1/appointments",
@@ -52,6 +54,43 @@ pub fn router(
         .layer(axum::Extension(auth))
         .layer(axum::Extension(identity_repository))
         .with_state(repository)
+}
+
+async fn get_profile(
+    State(repository): State<Repository>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    identity: AuthenticatedIdentity,
+) -> Result<Json<PatientProfile>, ApiError> {
+    let user_id = resolve_user_id(identity_repository.as_ref(), &identity).await?;
+    repository
+        .get_profile(user_id)
+        .await
+        .map_err(ApiError)?
+        .map(Json)
+        .ok_or(ApiError(crate::domain::DomainError::NotFound))
+}
+
+async fn put_profile(
+    State(repository): State<Repository>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    identity: AuthenticatedIdentity,
+    payload: Result<Json<PatientProfileInput>, JsonRejection>,
+) -> Result<(StatusCode, Json<PatientProfile>), ApiError> {
+    let user_id = resolve_user_id(identity_repository.as_ref(), &identity).await?;
+    let Json(input) = payload.map_err(|_| ApiError(crate::domain::DomainError::InvalidRequest))?;
+    let profile = PatientProfile::create(UserId::new(user_id), input).map_err(ApiError)?;
+    let created = repository
+        .save_profile(profile.clone())
+        .await
+        .map_err(ApiError)?;
+    Ok((
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(profile),
+    ))
 }
 
 #[derive(Serialize)]

@@ -22,7 +22,7 @@ vi.mock("../auth/authClient", () => ({
 import { createAppointment, getAvailability, listAppointments, listClinics } from "../api/client";
 import { createRoot } from "react-dom/client";
 import { act, createElement } from "react";
-import { App, formatDateTime, formatTime } from "../app/App";
+import { App, browserTimeZone, formatDateTime, formatTime, timeZoneLabel } from "../app/App";
 
 beforeEach(() => {
   authState.status = "anonymous";
@@ -44,6 +44,20 @@ test("formats instants in the labeled clinic timezone", () => {
   expect(formatDateTime("2027-01-07T14:00:00Z", "America/Argentina/Buenos_Aires")).toContain(
     "11:00",
   );
+});
+
+test("formats the same UTC instant consistently in the selected local timezone", () => {
+  expect(formatTime("2027-01-07T12:30:00Z", "America/Argentina/Buenos_Aires")).toBe("09:30");
+  expect(formatDateTime("2027-01-07T12:30:00Z", "America/Argentina/Buenos_Aires")).toContain(
+    "09:30",
+  );
+  expect(timeZoneLabel("America/Argentina/Buenos_Aires", "2027-01-07T12:30:00Z")).toBe(
+    "Hora argentina (UTC−3)",
+  );
+  expect(timeZoneLabel("America/Buenos_Aires", "2027-01-07T12:30:00Z")).toBe(
+    "Hora argentina (UTC−3)",
+  );
+  expect(browserTimeZone()).toBeTruthy();
 });
 
 test("booking client sends only the documented request contract", async () => {
@@ -296,6 +310,72 @@ test("selecting a slot opens confirmation without posting", async () => {
     await Promise.resolve();
   });
   expect(fetchMock.mock.calls.filter((call) => call[1]?.method === "POST")).toHaveLength(1);
+  root.unmount();
+  container.remove();
+});
+
+test("Mi perfil opens and loads an existing profile", async () => {
+  authState.status = "authenticated";
+  authState.userId = "patient-1";
+  authState.getToken.mockResolvedValue("token");
+  globalThis.fetch = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [] }) } as Response)
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: {
+          user_id: "patient-1",
+          first_name: "Ana",
+          last_name: "Pérez",
+          document_type: null,
+          document_number: null,
+          birth_date: null,
+          contact_email: "ana@example.com",
+          phone: null,
+          province: null,
+          city: null,
+        },
+      }),
+    } as Response);
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => root.render(createElement(App)));
+  await act(async () =>
+    (container.querySelector('button[type="button"]') as HTMLButtonElement)?.click(),
+  );
+  expect(container.querySelector("form")).not.toBeNull();
+  expect((container.querySelector('input[type="email"]') as HTMLInputElement).value).toBe(
+    "ana@example.com",
+  );
+  root.unmount();
+  container.remove();
+});
+
+test("Mi perfil turns a 404 into an empty editable form", async () => {
+  authState.status = "authenticated";
+  authState.userId = "patient-1";
+  authState.getToken.mockResolvedValue("token");
+  globalThis.fetch = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [] }) } as Response)
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      json: async () => ({
+        error: { code: "not_found", message: "The requested resource was not found." },
+      }),
+    } as Response);
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => root.render(createElement(App)));
+  await act(async () =>
+    (container.querySelector('button[type="button"]') as HTMLButtonElement)?.click(),
+  );
+  expect(container.querySelector("form")).not.toBeNull();
+  expect((container.querySelector('input[type="text"]') as HTMLInputElement).value).toBe("");
   root.unmount();
   container.remove();
 });

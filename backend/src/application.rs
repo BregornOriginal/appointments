@@ -4,8 +4,33 @@ use crate::domain::{
     Appointment, Availability, BookingRequest, ClinicDetail, ClinicSummary, DomainError,
     booking_end, ensure_future,
 };
+use crate::profile::PatientProfile;
+
+pub trait PatientProfileRepository: Send + Sync {
+    fn get_profile<'a>(
+        &'a self,
+        user_id: uuid::Uuid,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<PatientProfile>, DomainError>> + Send + 'a>>;
+    fn save_profile<'a>(
+        &'a self,
+        profile: PatientProfile,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, DomainError>> + Send + 'a>>;
+}
 
 pub trait AppointmentRepository: Send + Sync {
+    fn get_profile<'a>(
+        &'a self,
+        _user_id: uuid::Uuid,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<PatientProfile>, DomainError>> + Send + 'a>>
+    {
+        Box::pin(async { Err(DomainError::Internal) })
+    }
+    fn save_profile<'a>(
+        &'a self,
+        _profile: PatientProfile,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, DomainError>> + Send + 'a>> {
+        Box::pin(async { Err(DomainError::Internal) })
+    }
     fn list_appointments_for_user<'a>(
         &'a self,
         patient_id: uuid::Uuid,
