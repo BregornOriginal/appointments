@@ -1,13 +1,19 @@
 use std::time::Duration;
 
+use axum::{body::Body, http::Request};
 use bookflow_backend::identity::{
     BackfillPolicy, ExternalIdentity, IdentityError, IdentityIssuer, IdentityRepository,
     IdentitySubject, PostgresIdentityRepository, UserId, persistence::backfill_existing_users,
 };
+use bookflow_backend::{
+    auth::AuthConfig, http::router, persistence::PostgresAppointmentRepository,
+};
+use jsonwebtoken::{EncodingKey, Header, encode};
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
+use tower::ServiceExt;
 use uuid::Uuid;
 
 struct TestDatabase {
@@ -156,6 +162,276 @@ async fn distinguishes_missing_identity_from_persistence_failure() {
             .await,
         Err(IdentityError::Persistence)
     ));
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn provisioning_is_idempotent_and_does_not_use_legacy_subject_column() {
+    let db = database(true).await;
+    let repository = PostgresIdentityRepository::new(db.pool.clone());
+    let external = identity("issuer-provision", "subject-provision");
+
+    let first = repository.provision_identity(&external).await.unwrap();
+    let second = repository.provision_identity(&external).await.unwrap();
+
+    assert!(first.created);
+    assert!(!second.created);
+    assert_eq!(first.user_id, second.user_id);
+    let (users, links): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM users WHERE id = $1),
+                (SELECT count(*) FROM user_auth_identities WHERE issuer = $2 AND subject = $3)",
+    )
+    .bind(first.user_id.as_uuid())
+    .bind(external.issuer().as_str())
+    .bind(external.subject().as_str())
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!((users, links), (1, 1));
+    let legacy_subject: Option<String> =
+        sqlx::query_scalar("SELECT external_subject FROM users WHERE id = $1")
+            .bind(first.user_id.as_uuid())
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(legacy_subject, None);
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn concurrent_provisioning_creates_one_user_and_one_link() {
+    let db = database(true).await;
+    let repository = PostgresIdentityRepository::new(db.pool.clone());
+    let external = identity("issuer-concurrent", "subject-concurrent");
+    let mut tasks = Vec::new();
+    for _ in 0..8 {
+        let repository = repository.clone();
+        let external = external.clone();
+        tasks.push(tokio::spawn(async move {
+            repository.provision_identity(&external).await.unwrap()
+        }));
+    }
+    let mut ids = Vec::new();
+    let mut created = 0;
+    let mut existing = 0;
+    for task in tasks {
+        let result = task.await.unwrap();
+        ids.push(result.user_id);
+        if result.created {
+            created += 1;
+        } else {
+            existing += 1;
+        }
+    }
+    assert!(ids.windows(2).all(|pair| pair[0] == pair[1]));
+    assert_eq!(created, 1);
+    assert_eq!(existing, 7);
+    let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let links: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM user_auth_identities WHERE issuer = $1 AND subject = $2",
+    )
+    .bind(external.issuer().as_str())
+    .bind(external.subject().as_str())
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(users, 1);
+    assert_eq!(links, 1);
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn legacy_reconciliation_requires_same_user_and_allows_authorized_other_subjects() {
+    let db = database(true).await;
+    let legacy = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    sqlx::query("INSERT INTO users (id, external_subject) VALUES ($1, 'legacy-subject'), ($2, 'other-subject')")
+        .bind(legacy).bind(other).execute(&db.pool).await.unwrap();
+    sqlx::query("INSERT INTO user_auth_identities (issuer, subject, user_id) VALUES ('issuer', 'legacy-subject', $1)")
+        .bind(other).execute(&db.pool).await.unwrap();
+    let repository = PostgresIdentityRepository::new(db.pool.clone());
+    assert!(matches!(
+        repository
+            .provision_identity(&identity("new", "subject"))
+            .await,
+        Err(IdentityError::IncompatibleBackfill { .. })
+    ));
+    sqlx::query(
+        "DELETE FROM user_auth_identities WHERE issuer = 'issuer' AND subject = 'legacy-subject'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO user_auth_identities (issuer, subject, user_id) VALUES ('issuer', 'other-subject', $1)")
+        .bind(other).execute(&db.pool).await.unwrap();
+    assert!(matches!(
+        repository
+            .provision_identity(&identity("new", "subject"))
+            .await,
+        Err(IdentityError::IncompatibleBackfill { .. })
+    ));
+    sqlx::query("INSERT INTO user_auth_identities (issuer, subject, user_id) VALUES ('issuer', 'legacy-subject', $1)")
+        .bind(legacy).execute(&db.pool).await.unwrap();
+    let provisioned = repository
+        .provision_identity(&identity("new", "subject"))
+        .await
+        .unwrap();
+    assert!(provisioned.created);
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn provisioning_rolls_back_user_when_link_insert_fails() {
+    let db = database(true).await;
+    sqlx::query("CREATE FUNCTION fail_identity_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'controlled test failure'; END; $$")
+        .execute(&db.pool).await.unwrap();
+    sqlx::query("CREATE TRIGGER fail_identity_insert BEFORE INSERT ON user_auth_identities FOR EACH ROW EXECUTE FUNCTION fail_identity_insert()")
+        .execute(&db.pool).await.unwrap();
+    let repository = PostgresIdentityRepository::new(db.pool.clone());
+    assert!(matches!(
+        repository
+            .provision_identity(&identity("issuer", "subject"))
+            .await,
+        Err(IdentityError::Persistence)
+    ));
+    sqlx::query("DROP TRIGGER fail_identity_insert ON user_auth_identities")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP FUNCTION fail_identity_insert()")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let links: i64 = sqlx::query_scalar("SELECT count(*) FROM user_auth_identities")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!((users, links), (0, 0));
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn real_router_provisions_only_from_validated_jwt_identity() {
+    let db = database(true).await;
+    let app = router(
+        std::sync::Arc::new(PostgresAppointmentRepository::new(db.pool.clone())),
+        std::sync::Arc::new(PostgresIdentityRepository::new(db.pool.clone())),
+        AuthConfig {
+            keys: std::sync::Arc::new(std::collections::HashMap::from([(
+                "bookflow-static".into(),
+                jsonwebtoken::DecodingKey::from_rsa_pem(include_bytes!(
+                    "fixtures/rs256-test-public.pem"
+                ))
+                .unwrap(),
+            )])),
+            issuer: "bookflow-tests".into(),
+            audience: "bookflow-api".into(),
+            discovery_url: "http://127.0.0.1:1".into(),
+            provider: None,
+            auth_allow_http: false,
+            auth_allowed_jwks_origin: None,
+        },
+    );
+    let token = |subject: &str| {
+        let mut header = Header::new(jsonwebtoken::Algorithm::RS256);
+        header.kid = Some("bookflow-static".into());
+        encode(
+            &header,
+            &serde_json::json!({"sub": subject, "iss": "bookflow-tests", "aud": "bookflow-api", "exp": 4102444800usize, "typ": "Bearer"}),
+            &EncodingKey::from_rsa_pem(include_bytes!("fixtures/rs256-test-private.pem")).unwrap(),
+        ).unwrap()
+    };
+    let call = |app: axum::Router, method: &str, uri: &str, auth: Option<String>, body: &str| {
+        let method = method.to_owned();
+        let uri = uri.to_owned();
+        let body = body.to_owned();
+        async move {
+            let mut request = Request::builder().method(method.as_str()).uri(uri);
+            if let Some(auth) = auth {
+                request = request.header("authorization", format!("Bearer {auth}"));
+            }
+            app.oneshot(request.body(Body::from(body)).unwrap())
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(
+        call(
+            app.clone(),
+            "GET",
+            "/api/v1/me",
+            Some(token("unlinked")),
+            ""
+        )
+        .await
+        .status(),
+        axum::http::StatusCode::FORBIDDEN
+    );
+    let first = call(
+        app.clone(),
+        "POST",
+        "/api/v1/me/provision",
+        Some(token("patient-1")),
+        r#"{"user_id":"spoofed"}"#,
+    )
+    .await;
+    assert_eq!(first.status(), axum::http::StatusCode::CREATED);
+    let first_body: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(first.into_body(), 4096).await.unwrap())
+            .unwrap();
+    let first_id = first_body["user_id"].clone();
+    let second = call(
+        app.clone(),
+        "POST",
+        "/api/v1/me/provision",
+        Some(token("patient-1")),
+        "",
+    )
+    .await;
+    assert_eq!(second.status(), axum::http::StatusCode::OK);
+    let second_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(second.into_body(), 4096)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(second_body["user_id"], first_id);
+    let me = call(
+        app.clone(),
+        "GET",
+        "/api/v1/me",
+        Some(token("patient-1")),
+        "",
+    )
+    .await;
+    assert_eq!(me.status(), axum::http::StatusCode::OK);
+    let invalid = call(
+        app.clone(),
+        "POST",
+        "/api/v1/me/provision",
+        Some("invalid".into()),
+        "",
+    )
+    .await;
+    assert_eq!(invalid.status(), axum::http::StatusCode::UNAUTHORIZED);
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let booking = call(app, "POST", "/api/v1/appointments", Some(token("unlinked-booking")), r#"{"clinic_id":"00000000-0000-0000-0000-000000000001","professional_id":"00000000-0000-0000-0000-000000000002","service_id":"00000000-0000-0000-0000-000000000003","starts_at":"2026-12-03T14:00:00Z"}"#).await;
+    assert_ne!(booking.status(), axum::http::StatusCode::CREATED);
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(before, after);
     db.cleanup().await;
 }
 
@@ -325,6 +601,10 @@ async fn migration_from_0002_preserves_users_and_appointments_without_backfill()
         .execute(&db.pool)
         .await
         .unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0004_identity_provisioning.sql"))
+        .execute(&db.pool)
+        .await
+        .unwrap();
     let preserved: Uuid = sqlx::query_scalar("SELECT patient_id FROM appointments WHERE id = $1")
         .bind(appointment)
         .fetch_one(&db.pool)
@@ -336,5 +616,25 @@ async fn migration_from_0002_preserves_users_and_appointments_without_backfill()
         .await
         .unwrap();
     assert_eq!(identity_count, 0);
+    let null_user = Uuid::new_v4();
+    sqlx::query("INSERT INTO users (id, external_subject) VALUES ($1, NULL)")
+        .bind(null_user)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let backfilled = backfill_existing_users(
+        &db.pool,
+        &BackfillPolicy::operator_confirmed(IdentityIssuer::try_from("issuer").unwrap()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(backfilled, 1);
+    let null_legacy_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM user_auth_identities i JOIN users u ON u.id = i.user_id WHERE u.external_subject IS NULL",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(null_legacy_count, 0);
     db.cleanup().await;
 }

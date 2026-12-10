@@ -40,6 +40,8 @@ pub fn router(
 ) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/api/v1/me", get(me))
+        .route("/api/v1/me/provision", axum::routing::post(provision_me))
         .route(
             "/api/v1/appointments",
             get(list_appointments).post(create_appointment),
@@ -50,6 +52,44 @@ pub fn router(
         .layer(axum::Extension(auth))
         .layer(axum::Extension(identity_repository))
         .with_state(repository)
+}
+
+#[derive(Serialize)]
+struct MeResponse {
+    user_id: Uuid,
+}
+
+async fn me(
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    identity: AuthenticatedIdentity,
+) -> Result<Json<MeResponse>, ApiError> {
+    let user_id = resolve_user_id(identity_repository.as_ref(), &identity).await?;
+    Ok(Json(MeResponse { user_id }))
+}
+
+async fn provision_me(
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    identity: AuthenticatedIdentity,
+) -> Result<(StatusCode, Json<MeResponse>), ApiError> {
+    let provisioned = identity_repository
+        .provision_identity(&identity.external)
+        .await
+        .map_err(|error| match error {
+            IdentityError::Persistence | IdentityError::IncompatibleBackfill { .. } => {
+                ApiError(crate::domain::DomainError::Internal)
+            }
+        })?;
+    let status = if provisioned.created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((
+        status,
+        Json(MeResponse {
+            user_id: provisioned.user_id.as_uuid(),
+        }),
+    ))
 }
 
 #[derive(Deserialize)]

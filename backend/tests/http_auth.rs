@@ -78,6 +78,20 @@ impl IdentityRepository for FakeRepo {
             Ok(user.map(UserId::new))
         })
     }
+
+    fn provision_identity<'a>(
+        &'a self,
+        _identity: &'a ExternalIdentity,
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = Result<bookflow_backend::identity::ProvisionedIdentity, IdentityError>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async { Err(IdentityError::Persistence) })
+    }
 }
 impl AppointmentRepository for FakeRepo {
     fn list_appointments_for_user<'a>(
