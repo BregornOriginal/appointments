@@ -45,6 +45,18 @@ docker compose -p bookflow-demo logs database
 
 The JWT secret must be set again whenever a new PowerShell or Bash session is opened.
 
+## BookFlow M2.1c Keycloak smoke test
+
+The reproducible local OIDC environment is isolated under `infra/keycloak/` and uses Keycloak 26.8.2 pinned by digest. It uses Hostname v2 with the public issuer `http://localhost:8180/realms/bookflow-local`, while the backend reaches Discovery and JWKS through `keycloak:8080` on the internal Compose network.
+
+Requirements: Docker Desktop and PowerShell 7.2 or newer. From the repository root, run:
+
+```powershell
+.\scripts\keycloak-smoke.ps1
+```
+
+The script asks for temporary local Keycloak administrator credentials, starts a unique Compose project, opens the Authorization Code + PKCE login, and waits for the local callback at `http://127.0.0.1:18081/callback/`. Log in with the `patient` fixture (`patient` / `local-only-password`). The script inserts disposable clinic, professional, service, professional-service, and Thursday availability fixtures before login; tokens and passwords are not printed, and the project is removed in cleanup.
+
 ## Índice
 
 1. [¿Qué es un LLM? Fundamentos de IA](#1-qué-es-un-llm-fundamentos-de-ia)

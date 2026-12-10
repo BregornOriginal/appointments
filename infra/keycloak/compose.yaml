@@ -1,0 +1,52 @@
+services:
+  database:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: bookflow
+      POSTGRES_USER: bookflow
+      POSTGRES_PASSWORD: bookflow
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bookflow -d bookflow"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [bookflow-auth]
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_BOOTSTRAP_ADMIN_USERNAME:?Set local admin username}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD:?Set local admin password}
+      KC_HTTP_PORT: 8080
+      KC_HOSTNAME: http://localhost:8180
+      KC_HOSTNAME_STRICT: "true"
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+    volumes:
+      - ./realm-bookflow-local.json:/opt/keycloak/data/import/bookflow-local-realm.json:ro
+    ports: ["127.0.0.1:8180:8080"]
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks: [bookflow-auth]
+  backend:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+      target: runtime
+    environment:
+      DATABASE_URL: postgres://bookflow:bookflow@database:5432/bookflow
+      BIND_ADDRESS: 0.0.0.0:8080
+      BOOKFLOW_AUTH_DISCOVERY_URL: http://keycloak:8080/realms/bookflow-local/.well-known/openid-configuration
+      BOOKFLOW_AUTH_ALLOW_HTTP: "true"
+      BOOKFLOW_AUTH_ALLOWED_JWKS_ORIGIN: http://keycloak:8080/
+      BOOKFLOW_AUTH_ISSUER: http://localhost:8180/realms/bookflow-local
+      BOOKFLOW_AUTH_AUDIENCE: bookflow-api
+    depends_on:
+      database: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
+    ports: ["127.0.0.1:18080:8080"]
+    networks: [bookflow-auth]
+networks:
+  bookflow-auth:

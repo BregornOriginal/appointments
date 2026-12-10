@@ -148,6 +148,7 @@ impl JwksProvider {
                 });
             }
         }
+        self.begin_refresh();
         tracing::debug!(kid = %kid, "refreshing JWKS");
         let metadata: Discovery =
             match fetch_json(&self.inner.client, &self.inner.discovery_url).await {
@@ -215,6 +216,11 @@ impl JwksProvider {
         let mut c = self.inner.cache.lock().unwrap();
         c.last_refresh = Some(Instant::now());
         c.last_result = Some(result);
+    }
+    fn begin_refresh(&self) {
+        let mut c = self.inner.cache.lock().unwrap();
+        c.last_refresh = Some(Instant::now());
+        c.last_result = None;
     }
 }
 async fn fetch_json<T: for<'de> Deserialize<'de>>(
@@ -390,7 +396,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+    use axum::{Json, Router, extract::State, http::StatusCode, response::Redirect, routing::get};
     use jsonwebtoken::{EncodingKey, Header, Validation, decode, encode};
     use std::sync::{
         Mutex as StdMutex,
@@ -399,6 +405,7 @@ mod tests {
 
     const N: &str = "mqWJZL-fCNuS8fClm4fxnmlq_Uii9-AANcJ-NIgCZMQlO2kjzSot8AOxE3dvnsyBRtzrSuyyx0AFWfjLyQgefb0FzPc5PLoXTRXJybBVdVaCwvhDy0g37o8lxWnTVNXb1vMYU3mOnATjMrV38L2TbAdhmLXIRXf_Y1Tz1IHMaTJVKHBYYE1scAk1CQ7ANkNARaQYEYT2CgBimF7XRh5km_6vdZjyf-Yw2SqBK0nEUY3Ljd8Tk1pwXZNKNSeIGdo8w4_-_apfUKjWlZM-17FaJY_BAuk5TjoW-oQ6HB86Qxs1uchi3esBVDMswVfk1sADFlj3rxqCZFG8rtywHYKwdw";
     const E: &str = "AQAB";
+    const SECOND_N: &str = "09Zhdt9cMI7k3XtLWwU-I0nQN2q64dQ86Aul1X868fp86VsvzqoMDaM84_alIqeBbweTlwYaVqeqyVlE1J7DUZY2Al0eAYYBfRnZ7l4BpcShf9eQqkToUTkTAEEwxvZ6bYGZc3SEsM8XG03wlX-GhW5ZM6ctjvoUuI7PGf6AGC9CbjBVLrINX8PUxHgZABmBxw_-T19whJ80lGYd4_m82x3c7R1BFjJkhUUsZTVyaWxiJttFOBIbEk7nW0MNokkHLHytjQDrnorqZIEnaVX7M16BQt-4dDx3dmEMAoD4WJ8YRCTKM2xqsutcMcuYUeRd5HKItUH5fbYGLlThZuvJAQ";
     const PRIVATE: &[u8] = include_bytes!("../tests/fixtures/rs256-test-private.pem");
     fn jwks(kids: &[&str]) -> String {
         serde_json::json!({"keys": kids.iter().map(|kid| serde_json::json!({"kty":"RSA","n":N,"e":E,"kid":kid,"alg":"RS256","use":"sig"})).collect::<Vec<_>>()}).to_string()
@@ -406,7 +413,7 @@ mod tests {
 
     #[derive(Clone)]
     struct DynamicState {
-        issuer: String,
+        issuer: Arc<StdMutex<String>>,
         jwks_url: String,
         jwks: Arc<StdMutex<String>>,
         discovery_requests: Arc<AtomicUsize>,
@@ -420,9 +427,10 @@ mod tests {
     ) -> (StatusCode, Json<serde_json::Value>) {
         s.discovery_requests.fetch_add(1, Ordering::SeqCst);
         let status = *s.discovery_status.lock().unwrap();
+        let issuer = s.issuer.lock().unwrap().clone();
         (
             status,
-            Json(serde_json::json!({"issuer": s.issuer, "jwks_uri": s.jwks_url})),
+            Json(serde_json::json!({"issuer": issuer, "jwks_uri": s.jwks_url})),
         )
     }
 
@@ -437,7 +445,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let state = DynamicState {
-            issuer: "http://issuer.test".into(),
+            issuer: Arc::new(StdMutex::new("http://issuer.test".into())),
             jwks_url: format!("http://{addr}/jwks"),
             jwks: Arc::new(StdMutex::new(jwks(&["k1"]))),
             discovery_requests: Arc::new(AtomicUsize::new(0)),
@@ -574,6 +582,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dynamic_provider_accepts_rotation_to_a_distinct_rsa_key() {
+        let (p, state, h) = dynamic_provider().await;
+        p.keys("k1").await.unwrap();
+        *state.jwks.lock().unwrap() = serde_json::json!({"keys":[{"kty":"RSA","n":SECOND_N,"e":E,"kid":"k2","alg":"RS256","use":"sig"}]}).to_string();
+        {
+            let mut cache = p.inner.cache.lock().unwrap();
+            cache.expires = Instant::now() - Duration::from_secs(1);
+            cache.last_refresh = Some(Instant::now() - Duration::from_secs(2));
+        }
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some("k2".into());
+        let token = encode(&header, &serde_json::json!({"sub":"patient","iss":"http://issuer.test","aud":"bookflow-api","exp":4102444800usize,"typ":"Bearer"}), &EncodingKey::from_rsa_pem(include_bytes!("../tests/fixtures/rs256-untrusted-private.pem")).unwrap()).unwrap();
+        let key = p.keys("k2").await.unwrap();
+        let mut validation = Validation::new(Algorithm::RS256);
+        validation.aud = Some(["bookflow-api".into()].into_iter().collect());
+        let decoded = decode::<Claims>(&token, &key, &validation);
+        assert!(decoded.is_ok(), "{decoded:?}");
+        h.abort();
+    }
+
+    #[tokio::test]
     async fn dynamic_provider_rejects_bad_key_ops_and_preserves_cache() {
         let (p, state, h) = dynamic_provider().await;
         assert!(p.keys("k1").await.is_ok());
@@ -587,6 +616,74 @@ mod tests {
             p.keys("k1").await,
             Err(ProviderKeyError::InvalidProvider)
         ));
+        assert!(p.inner.cache.lock().unwrap().keys.contains_key("k1"));
+        h.abort();
+    }
+
+    #[tokio::test]
+    async fn dynamic_provider_rejects_discovered_issuer_mismatch() {
+        let (p, state, h) = dynamic_provider().await;
+        *state.issuer.lock().unwrap() = "http://wrong-issuer.test".into();
+        assert!(matches!(
+            p.keys("k1").await,
+            Err(ProviderKeyError::InvalidProvider)
+        ));
+        assert_eq!(state.jwks_requests.load(Ordering::SeqCst), 0);
+        h.abort();
+    }
+
+    #[tokio::test]
+    async fn dynamic_provider_rejects_redirects_and_invalid_jwks_origin() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route(
+                "/discovery",
+                get(move || async move {
+                    Json(serde_json::json!({
+                        "issuer": "http://issuer.test",
+                        "jwks_uri": format!("http://127.0.0.1:{}/jwks", addr.port())
+                    }))
+                }),
+            )
+            .route(
+                "/jwks",
+                get(|| async { Redirect::temporary("http://example.test/jwks") }),
+            );
+        let h = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let p = JwksProvider::new(
+            format!("http://127.0.0.1:{}/discovery", addr.port()),
+            "http://issuer.test".into(),
+            true,
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            p.keys("k1").await,
+            Err(ProviderKeyError::Unavailable | ProviderKeyError::InvalidProvider)
+        ));
+        assert!(
+            JwksProvider::new(
+                format!("http://127.0.0.1:{}/discovery", addr.port()),
+                "http://issuer.test".into(),
+                true,
+                Some(format!("http://127.0.0.1:{}/not-an-origin", addr.port())),
+            )
+            .is_err()
+        );
+        h.abort();
+    }
+
+    #[tokio::test]
+    async fn refresh_cancellation_releases_the_provider_lock() {
+        let (p, _state, h) = dynamic_provider().await;
+        let task = tokio::spawn({
+            let p = p.clone();
+            async move { p.keys("missing").await }
+        });
+        task.abort();
+        let _ = task.await;
+        assert!(p.keys("k1").await.is_ok());
         h.abort();
     }
 

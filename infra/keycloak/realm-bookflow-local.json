@@ -1,0 +1,31 @@
+{
+  "realm": "bookflow-local",
+  "enabled": true,
+  "registrationAllowed": true,
+  "verifyEmail": false,
+  "accessTokenLifespan": 300,
+  "sslRequired": "NONE",
+  "clients": [{
+    "clientId": "bookflow-web",
+    "publicClient": true,
+    "protocol": "openid-connect",
+    "standardFlowEnabled": true,
+    "directAccessGrantsEnabled": false,
+    "redirectUris": ["http://127.0.0.1:18081/*"],
+    "webOrigins": ["http://127.0.0.1:18081"],
+    "attributes": {"pkce.code.challenge.method": "S256"},
+    "protocolMappers": [{
+      "name": "bookflow-api-audience",
+      "protocol": "openid-connect",
+      "protocolMapper": "oidc-audience-mapper",
+      "config": {"included.custom.audience": "bookflow-api", "access.token.claim": "true", "id.token.claim": "false"}
+    }]
+  }],
+  "users": [{
+    "username": "patient",
+    "enabled": true,
+    "email": "patient@example.invalid",
+    "emailVerified": true,
+    "credentials": [{"type": "password", "value": "local-only-password", "temporary": false}]
+  }]
+}
