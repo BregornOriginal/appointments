@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use bookflow_backend::{
     auth::AuthConfig, config::Config, http::router, identity::PostgresIdentityRepository,
@@ -18,14 +18,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect(&config.database_url)
         .await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
+    let provider = bookflow_backend::auth::JwksProvider::new(
+        config.auth_discovery_url.clone(),
+        config.auth_issuer.clone(),
+        config.auth_allow_http,
+        config.auth_allowed_jwks_origin.clone(),
+    )?;
     let app = router(
         Arc::new(PostgresAppointmentRepository::new(pool.clone())),
         Arc::new(PostgresIdentityRepository::new(pool)),
         AuthConfig {
-            keys: Arc::new(HashMap::from([(
-                "bookflow-static".to_owned(),
-                jsonwebtoken::DecodingKey::from_rsa_pem(config.auth_public_key_pem.as_bytes())?,
-            )])),
+            keys: Arc::new(std::collections::HashMap::new()),
+            discovery_url: config.auth_discovery_url,
+            auth_allow_http: config.auth_allow_http,
+            auth_allowed_jwks_origin: config.auth_allowed_jwks_origin,
+            provider: Some(Arc::new(provider)),
             issuer: config.auth_issuer.clone(),
             audience: config.auth_audience.clone(),
         },

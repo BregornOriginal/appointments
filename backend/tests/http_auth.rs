@@ -6,13 +6,15 @@ use std::{
 };
 
 use axum::{
-    Router,
+    Json, Router,
     body::Body,
+    extract::State,
     http::{Request, StatusCode},
+    routing::get,
 };
 use bookflow_backend::{
     application::AppointmentRepository,
-    auth::AuthConfig,
+    auth::{AuthConfig, JwksProvider},
     domain::{
         Appointment, AppointmentStatus, Availability, BookingRequest, ClinicDetail, ClinicSummary,
         DomainError,
@@ -22,6 +24,7 @@ use bookflow_backend::{
 };
 use chrono::{Duration, Utc};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -192,8 +195,88 @@ fn app(repo: FakeRepo) -> Router {
             )])),
             issuer: ISSUER.into(),
             audience: AUDIENCE.into(),
+            discovery_url: "http://127.0.0.1:1".into(),
+            provider: None,
+            auth_allow_http: false,
+            auth_allowed_jwks_origin: None,
         },
     )
+}
+
+#[tokio::test]
+async fn real_router_validates_rs256_access_token_from_jwks_provider() {
+    const N: &str = "mqWJZL-fCNuS8fClm4fxnmlq_Uii9-AANcJ-NIgCZMQlO2kjzSot8AOxE3dvnsyBRtzrSuyyx0AFWfjLyQgefb0FzPc5PLoXTRXJybBVdVaCwvhDy0g37o8lxWnTVNXb1vMYU3mOnATjMrV38L2TbAdhmLXIRXf_Y1Tz1IHMaTJVKHBYYE1scAk1CQ7ANkNARaQYEYT2CgBimF7XRh5km_6vdZjyf-Yw2SqBK0nEUY3Ljd8Tk1pwXZNKNSeIGdo8w4_-_apfUKjWlZM-17FaJY_BAuk5TjoW-oQ6HB86Qxs1uchi3esBVDMswVfk1sADFlj3rxqCZFG8rtywHYKwdw";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let discovery_count = Arc::new(AtomicUsize::new(0));
+    let state = (format!("http://{addr}/jwks"), discovery_count.clone());
+    let jwks = serde_json::json!({"keys":[{"kty":"RSA","n":N,"e":"AQAB","kid":"dynamic","alg":"RS256","use":"sig","key_ops":["verify"]}]});
+    let app = Router::new()
+        .route(
+            "/discovery",
+            get(
+                |State((jwks_url, count)): State<(String, Arc<AtomicUsize>)>| async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    Json(serde_json::json!({"issuer":ISSUER,"jwks_uri":jwks_url}))
+                },
+            ),
+        )
+        .route("/jwks", get(move || async move { Json(jwks) }))
+        .with_state(state);
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let provider = JwksProvider::new(
+        format!("http://{addr}/discovery"),
+        ISSUER.into(),
+        true,
+        None,
+    )
+    .unwrap();
+    let repo = FakeRepo {
+        user: Some(Uuid::new_v4()),
+        mode: None,
+        captured: Arc::new(Mutex::new(None)),
+        captured_identity: Arc::new(Mutex::new(None)),
+    };
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("dynamic".into());
+    let claims = serde_json::json!({"sub":"patient-1","iss":ISSUER,"aud":[AUDIENCE,"other"],"exp":9999999999usize,"typ":"Bearer"});
+    let access = encode(
+        &header,
+        &claims,
+        &EncodingKey::from_rsa_pem(PRIVATE_KEY).unwrap(),
+    )
+    .unwrap();
+    let response = call_response(
+        router(
+            Arc::new(repo.clone()),
+            Arc::new(repo),
+            AuthConfig {
+                keys: Arc::new(HashMap::new()),
+                issuer: ISSUER.into(),
+                audience: AUDIENCE.into(),
+                discovery_url: format!("http://{addr}/discovery"),
+                provider: Some(Arc::new(provider)),
+                auth_allow_http: true,
+                auth_allowed_jwks_origin: None,
+            },
+        ),
+        Some(access),
+        body(),
+    )
+    .await;
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    println!(
+        "dynamic response: {status:?} {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(discovery_count.load(Ordering::SeqCst), 1);
+    task.abort();
 }
 fn body() -> String {
     serde_json::json!({"clinic_id":Uuid::new_v4(),"professional_id":Uuid::new_v4(),"service_id":Uuid::new_v4(),"starts_at":"2026-12-03T14:00:00Z"}).to_string()
@@ -221,6 +304,13 @@ async fn public_catalog_routes_use_the_real_router() {
     assert_eq!(response.status(), StatusCode::OK);
 }
 async fn call(app: Router, auth: Option<String>, payload: String) -> StatusCode {
+    call_response(app, auth, payload).await.status()
+}
+async fn call_response(
+    app: Router,
+    auth: Option<String>,
+    payload: String,
+) -> axum::response::Response {
     let mut b = Request::builder()
         .method("POST")
         .uri("/api/v1/appointments")
@@ -231,7 +321,6 @@ async fn call(app: Router, auth: Option<String>, payload: String) -> StatusCode 
     app.oneshot(b.body(Body::from(payload)).unwrap())
         .await
         .unwrap()
-        .status()
 }
 
 #[tokio::test]

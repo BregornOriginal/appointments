@@ -87,6 +87,10 @@ async fn authenticated_appointments_are_isolated_by_resolved_user() {
             )])),
             issuer: "bookflow-tests".into(),
             audience: "bookflow-api".into(),
+            discovery_url: "http://127.0.0.1:1".into(),
+            provider: None,
+            auth_allow_http: false,
+            auth_allowed_jwks_origin: None,
         },
     );
     let create = |subject: &str, start: &str| {
@@ -219,6 +223,10 @@ async fn catalog_availability_and_authenticated_booking_are_verified_over_http()
             )])),
             issuer: "bookflow-tests".into(),
             audience: "bookflow-api".into(),
+            discovery_url: "http://127.0.0.1:1".into(),
+            provider: None,
+            auth_allow_http: false,
+            auth_allowed_jwks_origin: None,
         },
     );
 
@@ -360,6 +368,10 @@ async fn authenticated_booking_outside_schedule_returns_400_without_persistence(
             )])),
             issuer: "bookflow-tests".into(),
             audience: "bookflow-api".into(),
+            discovery_url: "http://127.0.0.1:1".into(),
+            provider: None,
+            auth_allow_http: false,
+            auth_allowed_jwks_origin: None,
         },
     );
     let body = json!({"clinic_id":clinic,"professional_id":professional,"service_id":service,"starts_at":"2026-12-03T17:00:00Z"}).to_string();
@@ -416,6 +428,10 @@ async fn inactive_service_and_schedule_boundary_are_rejected_without_persistence
             )])),
             issuer: "bookflow-tests".into(),
             audience: "bookflow-api".into(),
+            discovery_url: "http://127.0.0.1:1".into(),
+            provider: None,
+            auth_allow_http: false,
+            auth_allowed_jwks_origin: None,
         },
     );
     let auth = token(&subject);
