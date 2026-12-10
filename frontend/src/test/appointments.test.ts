@@ -1,5 +1,23 @@
 import type { CreateAppointmentRequest } from "../types/appointments";
-import { createAppointment } from "../api/client";
+import { vi } from "vitest";
+import { accessToken } from "../auth/authClient";
+vi.mock("../auth/AuthProvider", () => ({
+  useAuth: () => ({
+    status: "anonymous",
+    login: vi.fn(),
+    register: vi.fn(),
+    logout: vi.fn(),
+    getToken: vi.fn(),
+    retryProvision: vi.fn(),
+    invalidateIfCurrent: vi.fn(),
+  }),
+}));
+vi.mock("../auth/authClient", () => ({
+  accessToken: vi.fn(),
+  bindAuth: vi.fn(),
+  invalidateSessionIfCurrent: vi.fn(),
+}));
+import { createAppointment, getAvailability, listAppointments, listClinics } from "../api/client";
 import { createRoot } from "react-dom/client";
 import { act, createElement } from "react";
 import { App } from "../app/App";
@@ -15,10 +33,10 @@ test("booking requests do not expose a client-controlled patient id", () => {
 });
 
 test("booking client sends only the documented request contract", async () => {
-  const fetchMock = jest
+  const fetchMock = vi
     .fn()
     .mockResolvedValue({ ok: true, json: async () => ({ data: {} }) } as Response);
-  global.fetch = fetchMock;
+  globalThis.fetch = fetchMock;
   const request: CreateAppointmentRequest = {
     clinic_id: "clinic",
     professional_id: "professional",
@@ -26,7 +44,8 @@ test("booking client sends only the documented request contract", async () => {
     starts_at: "2026-12-03T14:00:00Z",
   };
 
-  await createAppointment(request, "test-token");
+  vi.mocked(accessToken).mockResolvedValue("test-token");
+  await createAppointment(request);
 
   expect(fetchMock).toHaveBeenCalledWith("/api/v1/appointments", {
     method: "POST",
@@ -38,7 +57,7 @@ test("booking client sends only the documented request contract", async () => {
 
 test("discards a stale clinic response after a newer selection", async () => {
   const pending: Array<{ resolve: (value: Response) => void }> = [];
-  global.fetch = jest.fn(
+  globalThis.fetch = vi.fn(
     () => new Promise<Response>((resolve) => pending.push({ resolve })),
   ) as typeof fetch;
   const container = document.createElement("div");
@@ -95,4 +114,63 @@ test("discards a stale clinic response after a newer selection", async () => {
   expect(detailHeading).toBe("New");
   root.unmount();
   container.remove();
+});
+
+test.each([401, 403, 500, 503])("preserves HTTP %i as an ApiError", async (status) => {
+  globalThis.fetch = vi.fn().mockResolvedValue({
+    ok: false,
+    status,
+    json: async () => ({ error: { code: `http_${status}`, message: "failure" } }),
+  } as Response);
+  await expect(listAppointments()).rejects.toMatchObject({ status, code: `http_${status}` });
+});
+
+test("does not fetch a private endpoint without the central token", async () => {
+  vi.mocked(accessToken).mockResolvedValue(undefined);
+  globalThis.fetch = vi.fn();
+  await expect(listAppointments()).rejects.toMatchObject({ status: 401, code: "unauthorized" });
+  expect(globalThis.fetch).not.toHaveBeenCalled();
+});
+
+test("uses the central auth client for private requests", async () => {
+  vi.mocked(accessToken).mockResolvedValue("central-token");
+  globalThis.fetch = vi
+    .fn()
+    .mockResolvedValue({ ok: true, json: async () => ({ data: [] }) } as Response);
+  await listAppointments();
+  expect(globalThis.fetch).toHaveBeenCalledWith("/api/v1/appointments", {
+    headers: { "content-type": "application/json", authorization: "Bearer central-token" },
+  });
+});
+
+test("does not retry a failed reservation automatically", async () => {
+  vi.mocked(accessToken).mockResolvedValue("central-token");
+  globalThis.fetch = vi.fn().mockRejectedValue(new TypeError("network"));
+  await expect(
+    createAppointment({
+      clinic_id: "c",
+      professional_id: "p",
+      service_id: "s",
+      starts_at: "2026-12-03T14:00:00Z",
+    }),
+  ).rejects.toThrow("network");
+  expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+});
+
+test("public catalog does not request a token", async () => {
+  vi.mocked(accessToken).mockClear();
+  globalThis.fetch = vi
+    .fn()
+    .mockResolvedValue({ ok: true, json: async () => ({ data: [] }) } as Response);
+  await listClinics();
+  expect(accessToken).not.toHaveBeenCalled();
+});
+
+test("availability remains public", async () => {
+  vi.mocked(accessToken).mockClear();
+  globalThis.fetch = vi
+    .fn()
+    .mockResolvedValue({ ok: true, json: async () => ({ data: { slots: [] } }) } as Response);
+  await getAvailability("clinic", "professional", "service", "2026-12-03");
+  expect(accessToken).not.toHaveBeenCalled();
 });

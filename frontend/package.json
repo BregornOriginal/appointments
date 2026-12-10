@@ -10,31 +10,30 @@
     "quality:format:write": "prettier --write .",
     "quality:lint": "eslint .",
     "quality:security": "npm audit --audit-level=high",
-    "quality:test": "jest --runInBand",
-    "quality:coverage": "jest --coverage --runInBand"
+    "quality:test": "vitest run",
+    "quality:coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@vitejs/plugin-react": "latest",
+    "keycloak-js": "^26.2.2",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "vite": "latest"
   },
   "devDependencies": {
     "@eslint/js": "latest",
-    "@types/jest": "latest",
     "@types/react": "latest",
     "@types/react-dom": "latest",
     "autoprefixer": "latest",
     "eslint": "latest",
     "eslint-plugin-react-hooks": "latest",
     "globals": "latest",
-    "jest": "latest",
-    "jest-environment-jsdom": "latest",
+    "jsdom": "^26.1.0",
     "postcss": "latest",
     "prettier": "latest",
     "tailwindcss": "3.4.17",
-    "ts-jest": "latest",
     "typescript": "latest",
-    "typescript-eslint": "latest"
+    "typescript-eslint": "latest",
+    "vitest": "^5.1.2"
   }
 }

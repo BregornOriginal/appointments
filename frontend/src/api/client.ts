@@ -5,6 +5,7 @@ import type {
   ClinicSummary,
   CreateAppointmentRequest,
 } from "../types/appointments";
+import { accessToken, invalidateSessionIfCurrent } from "../auth/authClient";
 
 export class ApiError extends Error {
   constructor(
@@ -15,9 +16,10 @@ export class ApiError extends Error {
     super(message);
   }
 }
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
+async function api<T>(path: string, init?: RequestInit, requestToken?: string): Promise<T> {
   const response = await fetch(`/api/v1${path}`, init);
   const payload = await response.json().catch(() => ({}));
+  if (response.status === 401 && requestToken) invalidateSessionIfCurrent(requestToken);
   if (!response.ok)
     throw new ApiError(
       response.status,
@@ -45,20 +47,28 @@ export function getAvailability(
   });
   return api(`/clinics/${encodeURIComponent(slug)}/availability?${params}`);
 }
-function auth(token: string): HeadersInit {
-  return { "content-type": "application/json", authorization: `Bearer ${token}` };
+async function auth(): Promise<{ headers: HeadersInit; token: string }> {
+  const token = await accessToken();
+  if (!token) throw new ApiError(401, "unauthorized", "Iniciá sesión para continuar.");
+  return {
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    token,
+  };
 }
-export function listAppointments(token: string): Promise<Appointment[]> {
-  return api("/appointments", { headers: { authorization: `Bearer ${token}` } });
+export async function listAppointments(): Promise<Appointment[]> {
+  const authenticated = await auth();
+  return api("/appointments", { headers: authenticated.headers }, authenticated.token);
 }
 
-export function createAppointment(
-  request: CreateAppointmentRequest,
-  token: string,
-): Promise<Appointment> {
-  return api("/appointments", {
-    method: "POST",
-    headers: auth(token),
-    body: JSON.stringify(request),
-  });
+export async function createAppointment(request: CreateAppointmentRequest): Promise<Appointment> {
+  const authenticated = await auth();
+  return api(
+    "/appointments",
+    {
+      method: "POST",
+      headers: authenticated.headers,
+      body: JSON.stringify(request),
+    },
+    authenticated.token,
+  );
 }

@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+/* eslint-disable react-hooks/set-state-in-effect */
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useAuth } from "../auth/AuthProvider";
+import { bindAuth } from "../auth/authClient";
 import {
   ApiError,
   createAppointment,
@@ -10,7 +13,7 @@ import {
 import type { Appointment, Availability, ClinicDetail, ClinicSummary } from "../types/appointments";
 
 export function App() {
-  const [token, setToken] = useState("");
+  const auth = useAuth();
   const [clinics, setClinics] = useState<ClinicSummary[]>([]);
   const [clinic, setClinic] = useState<ClinicDetail>();
   const [slug, setSlug] = useState("");
@@ -24,6 +27,24 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const clinicRequest = useRef(0);
   const availabilityRequest = useRef(0);
+  const privateGeneration = useRef(0);
+  const previousUser = useRef<string | undefined>(undefined);
+  const privatePending = useRef(0);
+  // This effect is the private-state boundary when authentication changes.
+  useLayoutEffect(() => {
+    bindAuth(auth);
+    return () => bindAuth(undefined);
+  }, [auth]);
+  useEffect(() => {
+    const userChanged = previousUser.current !== auth.userId;
+    if (auth.status !== "authenticated" || userChanged) {
+      privateGeneration.current += 1;
+      setAppointments([]);
+      setMessage("");
+      if (auth.status !== "authenticated") setError("");
+    }
+    previousUser.current = auth.userId;
+  }, [auth.status, auth.userId]);
   useEffect(() => {
     let active = true;
     listClinics()
@@ -72,35 +93,43 @@ export function App() {
     }
   }
   async function refreshAppointments() {
-    if (!token) return;
+    if (auth.status !== "authenticated") return;
+    const generation = privateGeneration.current;
+    const pending = ++privatePending.current;
     setError("");
     setMessage("");
     try {
-      setAppointments(await listAppointments(token));
+      const result = await listAppointments();
+      if (
+        generation === privateGeneration.current &&
+        pending === privatePending.current &&
+        auth.status === "authenticated"
+      )
+        setAppointments(result);
     } catch (e) {
       setError(errorText(e));
     }
   }
   async function reserve(starts_at: string) {
-    if (!token || !clinic) {
-      setError("Ingresá un JWT para reservar.");
+    if (auth.status !== "authenticated" || !clinic) {
+      setError("Iniciá sesión para reservar.");
       return;
     }
     setError("");
     setMessage("");
+    const generation = privateGeneration.current;
     try {
-      await createAppointment(
-        {
-          clinic_id: clinic.summary.id,
-          professional_id: professional,
-          service_id: service,
-          starts_at,
-        },
-        token,
-      );
+      await createAppointment({
+        clinic_id: clinic.summary.id,
+        professional_id: professional,
+        service_id: service,
+        starts_at,
+      });
+      if (generation !== privateGeneration.current || auth.status !== "authenticated") return;
       setMessage("Reserva confirmada.");
       await refreshAvailability();
-      await refreshAppointments();
+      if (generation === privateGeneration.current && auth.status === "authenticated")
+        await refreshAppointments();
     } catch (e) {
       setError(errorText(e));
     }
@@ -108,10 +137,24 @@ export function App() {
   return (
     <main className="app">
       <h1>BookFlow</h1>
-      <label>
-        JWT de demostración (solo memoria)
-        <input type="password" value={token} onChange={(e) => setToken(e.target.value)} />
-      </label>
+      <section>
+        {auth.status === "initializing" && <p>Iniciando sesión…</p>}
+        {auth.status === "provisioning" && <p>Preparando tu cuenta…</p>}
+        {auth.status === "error" && (
+          <>
+            <p role="alert">{auth.error}</p>
+            <button onClick={() => void auth.retryProvision()}>Reintentar aprovisionamiento</button>
+          </>
+        )}
+        {auth.status === "anonymous" ? (
+          <>
+            <button onClick={() => void auth.login()}>Ingresar</button>
+            <button onClick={() => void auth.register()}>Registrarme</button>
+          </>
+        ) : (
+          <button onClick={() => void auth.logout()}>Cerrar sesión</button>
+        )}
+      </section>
       <section>
         <h2>Clínicas publicadas</h2>
         {loading ? (
@@ -214,10 +257,12 @@ export function App() {
       )}
       <section>
         <h2>Mis turnos</h2>
-        <button onClick={refreshAppointments} disabled={!token}>
+        <button onClick={refreshAppointments} disabled={auth.status !== "authenticated"}>
           Actualizar turnos
         </button>
-        {appointments.length === 0 ? (
+        {auth.status !== "authenticated" ? (
+          <p>Iniciá sesión para consultar tus turnos.</p>
+        ) : appointments.length === 0 ? (
           <p>No hay turnos para mostrar.</p>
         ) : (
           <ul>

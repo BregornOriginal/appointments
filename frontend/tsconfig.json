@@ -10,7 +10,7 @@
     "skipLibCheck": true,
     "isolatedModules": true,
     "allowSyntheticDefaultImports": true,
-    "types": ["vite/client", "jest"]
+    "types": ["vite/client", "vitest/globals"]
   },
   "include": ["src", "vite.config.ts", "eslint.config.js"]
 }
