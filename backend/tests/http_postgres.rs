@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use axum::{
     body::Body,
@@ -16,7 +16,8 @@ use sqlx::{PgPool, postgres::PgPoolOptions};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-const SECRET: &[u8] = b"integration-secret-long-enough-for-hs256";
+const PRIVATE_KEY: &[u8] = include_bytes!("fixtures/rs256-test-private.pem");
+const PUBLIC_KEY: &[u8] = include_bytes!("fixtures/rs256-test-public.pem");
 
 #[derive(Deserialize)]
 struct AppointmentResponse {
@@ -80,7 +81,10 @@ async fn authenticated_appointments_are_isolated_by_resolved_user() {
         Arc::new(PostgresAppointmentRepository::new(pool.clone())),
         Arc::new(PostgresIdentityRepository::new(pool.clone())),
         AuthConfig {
-            secret: Arc::from(SECRET),
+            keys: Arc::new(HashMap::from([(
+                "bookflow-static".into(),
+                jsonwebtoken::DecodingKey::from_rsa_pem(PUBLIC_KEY).unwrap(),
+            )])),
             issuer: "bookflow-tests".into(),
             audience: "bookflow-api".into(),
         },
@@ -157,7 +161,9 @@ async fn authenticated_appointments_are_isolated_by_resolved_user() {
 }
 
 fn token(subject: &str) -> String {
-    encode(&Header::default(), &json!({"sub":subject,"iss":"bookflow-tests","aud":"bookflow-api","exp":(Utc::now().timestamp()+600) as usize}), &EncodingKey::from_secret(SECRET)).unwrap()
+    let mut header = Header::new(jsonwebtoken::Algorithm::RS256);
+    header.kid = Some("bookflow-static".into());
+    encode(&header, &json!({"sub":subject,"iss":"bookflow-tests","aud":"bookflow-api","exp":(Utc::now().timestamp()+600) as usize,"typ":"Bearer"}), &EncodingKey::from_rsa_pem(PRIVATE_KEY).unwrap()).unwrap()
 }
 
 async fn request(
@@ -207,7 +213,10 @@ async fn catalog_availability_and_authenticated_booking_are_verified_over_http()
         repo,
         Arc::new(PostgresIdentityRepository::new(pool.clone())),
         AuthConfig {
-            secret: Arc::from(SECRET),
+            keys: Arc::new(HashMap::from([(
+                "bookflow-static".into(),
+                jsonwebtoken::DecodingKey::from_rsa_pem(PUBLIC_KEY).unwrap(),
+            )])),
             issuer: "bookflow-tests".into(),
             audience: "bookflow-api".into(),
         },
@@ -345,7 +354,10 @@ async fn authenticated_booking_outside_schedule_returns_400_without_persistence(
         Arc::new(PostgresAppointmentRepository::new(pool.clone())),
         Arc::new(PostgresIdentityRepository::new(pool.clone())),
         AuthConfig {
-            secret: Arc::from(SECRET),
+            keys: Arc::new(HashMap::from([(
+                "bookflow-static".into(),
+                jsonwebtoken::DecodingKey::from_rsa_pem(PUBLIC_KEY).unwrap(),
+            )])),
             issuer: "bookflow-tests".into(),
             audience: "bookflow-api".into(),
         },
@@ -398,7 +410,10 @@ async fn inactive_service_and_schedule_boundary_are_rejected_without_persistence
         Arc::new(PostgresAppointmentRepository::new(pool.clone())),
         Arc::new(PostgresIdentityRepository::new(pool.clone())),
         AuthConfig {
-            secret: Arc::from(SECRET),
+            keys: Arc::new(HashMap::from([(
+                "bookflow-static".into(),
+                jsonwebtoken::DecodingKey::from_rsa_pem(PUBLIC_KEY).unwrap(),
+            )])),
             issuer: "bookflow-tests".into(),
             audience: "bookflow-api".into(),
         },

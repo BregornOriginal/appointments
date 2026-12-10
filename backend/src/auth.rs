@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use axum::{
     Json,
@@ -13,7 +13,7 @@ use crate::identity::{ExternalIdentity, IdentityIssuer, IdentitySubject};
 
 #[derive(Clone)]
 pub struct AuthConfig {
-    pub secret: Arc<[u8]>,
+    pub keys: Arc<HashMap<String, DecodingKey>>,
     pub issuer: String,
     pub audience: String,
 }
@@ -24,6 +24,7 @@ pub struct Claims {
     pub iss: String,
     pub aud: String,
     pub exp: usize,
+    pub typ: String,
 }
 
 #[derive(Clone)]
@@ -95,17 +96,33 @@ where
                 "Credentials are invalid",
             ));
         }
-        let mut validation = Validation::new(Algorithm::HS256);
-        validation.iss = Some(std::collections::HashSet::from([config.issuer.clone()]));
-        validation.aud = Some(std::collections::HashSet::from([config.audience.clone()]));
-        let token = decode::<Claims>(
-            token,
-            &DecodingKey::from_secret(&config.secret),
-            &validation,
-        )
-        .map_err(|_| {
+        let header = jsonwebtoken::decode_header(token).map_err(|_| {
             AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
         })?;
+        if header.alg != Algorithm::RS256 {
+            return Err(AuthRejection::unauthorized(
+                "invalid_credentials",
+                "Credentials are invalid",
+            ));
+        }
+        let kid = header.kid.ok_or_else(|| {
+            AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
+        })?;
+        let key = config.keys.get(&kid).ok_or_else(|| {
+            AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
+        })?;
+        let mut validation = Validation::new(Algorithm::RS256);
+        validation.iss = Some(std::collections::HashSet::from([config.issuer.clone()]));
+        validation.aud = Some(std::collections::HashSet::from([config.audience.clone()]));
+        let token = decode::<Claims>(token, key, &validation).map_err(|_| {
+            AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
+        })?;
+        if token.claims.typ != "Bearer" {
+            return Err(AuthRejection::unauthorized(
+                "invalid_credentials",
+                "Credentials are invalid",
+            ));
+        }
         let issuer = IdentityIssuer::try_from(token.claims.iss.as_str()).map_err(|_| {
             AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
         })?;

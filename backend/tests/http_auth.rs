@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
@@ -25,15 +26,19 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 const SECRET: &[u8] = b"test-secret-that-is-long-enough-for-hs256";
+const PRIVATE_KEY: &[u8] = include_bytes!("fixtures/rs256-test-private.pem");
+const UNTRUSTED_PRIVATE_KEY: &[u8] = include_bytes!("fixtures/rs256-untrusted-private.pem");
 const ISSUER: &str = "bookflow-tests";
 const AUDIENCE: &str = "bookflow-api";
 
 fn token(sub: Option<&str>, issuer: &str, audience: &str, exp: usize) -> String {
-    let claims = serde_json::json!({"sub": sub, "iss": issuer, "aud": audience, "exp": exp});
+    let claims = serde_json::json!({"sub": sub, "iss": issuer, "aud": audience, "exp": exp, "typ": "Bearer"});
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("bookflow-static".into());
     encode(
-        &Header::default(),
+        &header,
         &claims,
-        &EncodingKey::from_secret(SECRET),
+        &EncodingKey::from_rsa_pem(PRIVATE_KEY).unwrap(),
     )
     .unwrap()
 }
@@ -178,7 +183,13 @@ fn app(repo: FakeRepo) -> Router {
         Arc::new(repo.clone()),
         Arc::new(repo),
         AuthConfig {
-            secret: Arc::from(SECRET),
+            keys: Arc::new(HashMap::from([(
+                "bookflow-static".into(),
+                jsonwebtoken::DecodingKey::from_rsa_pem(include_bytes!(
+                    "fixtures/rs256-test-public.pem"
+                ))
+                .unwrap(),
+            )])),
             issuer: ISSUER.into(),
             audience: AUDIENCE.into(),
         },
@@ -429,7 +440,7 @@ async fn service_conflict_and_internal_errors_are_mapped() {
 }
 
 #[tokio::test]
-async fn rejects_jwt_signed_with_algorithm_other_than_hs256() {
+async fn rejects_jwt_signed_with_algorithm_other_than_rs256() {
     let claims = serde_json::json!({
         "sub": "patient-1",
         "iss": ISSUER,
@@ -450,4 +461,66 @@ async fn rejects_jwt_signed_with_algorithm_other_than_hs256() {
         call(app(repo), Some(alternative_algorithm_token), body()).await,
         StatusCode::UNAUTHORIZED
     );
+}
+
+#[tokio::test]
+async fn rejects_hs256_unknown_kid_bad_signature_and_id_tokens() {
+    let repo = FakeRepo {
+        user: Some(Uuid::new_v4()),
+        mode: None,
+        captured: Arc::new(Mutex::new(None)),
+        captured_identity: Arc::new(Mutex::new(None)),
+    };
+    let claims = serde_json::json!({"sub":"patient-1","iss":ISSUER,"aud":AUDIENCE,"exp":9999999999usize,"typ":"Bearer"});
+    let hs = encode(
+        &Header::new(Algorithm::HS256),
+        &claims,
+        &EncodingKey::from_secret(SECRET),
+    )
+    .unwrap();
+    assert_eq!(
+        call(app(repo.clone()), Some(hs), body()).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let mut unknown = Header::new(Algorithm::RS256);
+    unknown.kid = Some("unknown".into());
+    let unknown = encode(
+        &unknown,
+        &claims,
+        &EncodingKey::from_rsa_pem(PRIVATE_KEY).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        call(app(repo.clone()), Some(unknown), body()).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let mut id_header = Header::new(Algorithm::RS256);
+    id_header.kid = Some("bookflow-static".into());
+    let id = encode(&id_header, &serde_json::json!({"sub":"patient-1","iss":ISSUER,"aud":AUDIENCE,"exp":9999999999usize,"typ":"ID"}), &EncodingKey::from_rsa_pem(PRIVATE_KEY).unwrap()).unwrap();
+    assert_eq!(
+        call(app(repo), Some(id), body()).await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn rejects_rs256_token_signed_by_untrusted_key_without_invoking_identity_repository() {
+    let repo = FakeRepo {
+        user: Some(Uuid::new_v4()),
+        mode: None,
+        captured: Arc::new(Mutex::new(None)),
+        captured_identity: Arc::new(Mutex::new(None)),
+    };
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("bookflow-static".into());
+    let token = encode(
+        &header,
+        &serde_json::json!({"sub":"patient-1","iss":ISSUER,"aud":AUDIENCE,"exp":9999999999usize,"typ":"Bearer"}),
+        &EncodingKey::from_rsa_pem(UNTRUSTED_PRIVATE_KEY).unwrap(),
+    ).unwrap();
+    assert_eq!(
+        call(app(repo.clone()), Some(token), body()).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(repo.captured_identity.lock().unwrap().is_none());
 }

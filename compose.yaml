@@ -19,10 +19,9 @@ services:
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-bookflow}:${POSTGRES_PASSWORD:-bookflow}@database:5432/${POSTGRES_DB:-bookflow}
       BIND_ADDRESS: 0.0.0.0:8080
-      BOOKFLOW_AUTH_SECRET: ${BOOKFLOW_AUTH_SECRET:?Set BOOKFLOW_AUTH_SECRET externally}
+      BOOKFLOW_AUTH_PUBLIC_KEY_PEM: ${BOOKFLOW_AUTH_PUBLIC_KEY_PEM:?Set BOOKFLOW_AUTH_PUBLIC_KEY_PEM externally}
       BOOKFLOW_AUTH_ISSUER: ${BOOKFLOW_AUTH_ISSUER:-bookflow-demo}
       BOOKFLOW_AUTH_AUDIENCE: ${BOOKFLOW_AUTH_AUDIENCE:-bookflow-api}
-      BOOKFLOW_AUTH_TTL_SECONDS: ${BOOKFLOW_AUTH_TTL_SECONDS:-3600}
     depends_on:
       database: { condition: service_healthy }
     healthcheck:

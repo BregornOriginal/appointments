@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use bookflow_backend::{
     auth::AuthConfig, config::Config, http::router, identity::PostgresIdentityRepository,
@@ -22,7 +22,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(PostgresAppointmentRepository::new(pool.clone())),
         Arc::new(PostgresIdentityRepository::new(pool)),
         AuthConfig {
-            secret: Arc::from(config.auth_secret.clone().into_bytes()),
+            keys: Arc::new(HashMap::from([(
+                "bookflow-static".to_owned(),
+                jsonwebtoken::DecodingKey::from_rsa_pem(config.auth_public_key_pem.as_bytes())?,
+            )])),
             issuer: config.auth_issuer.clone(),
             audience: config.auth_audience.clone(),
         },
