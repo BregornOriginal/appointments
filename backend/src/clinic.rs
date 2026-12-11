@@ -1,5 +1,5 @@
 use crate::identity::UserId;
-use chrono_tz::Tz;
+use jiff::tz::TimeZone;
 use std::fmt;
 use uuid::Uuid;
 
@@ -76,7 +76,7 @@ impl ClinicTimezone {
 impl TryFrom<&str> for ClinicTimezone {
     type Error = ClinicValueError;
     fn try_from(value: &str) -> Result<Self, Self::Error> {
-        if value.parse::<Tz>().is_err() {
+        if TimeZone::get(value).is_err() {
             return Err(ClinicValueError::new(
                 "timezone",
                 "must be a valid IANA timezone",

@@ -33,4 +33,4 @@ M4.1 establishes domain values, aggregates, local invariants, and specification 
 
 ## Dependency rationale
 
-`chrono-tz` is used to validate against its compiled IANA timezone database rather than runtime zoneinfo files or a manually maintained catalog. Version 0.10.4 is compatible with the project's Rust 1.88 toolchain and is MIT OR Apache-2.0 licensed; its bundled timezone data is public domain. The existing `chrono` dependency is unchanged.
+`jiff` is used only for timezone identifier validation. Version 0.2.46 is compatible with the project's Rust 1.88 toolchain, is actively maintained, and with the `tzdb-bundle-always` feature validates against an embedded IANA timezone database rather than runtime zoneinfo files or a manually maintained catalog. `TimeZone::get` accepts UTC and IANA aliases while rejecting invalid identifiers and timezone catalog filenames. Jiff is dual-licensed MIT or Unlicense; the project selects the permitted MIT option. Its runtime dependencies are limited to Jiff's core and bundled timezone data crates. The existing `chrono` dependency is unchanged.
