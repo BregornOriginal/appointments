@@ -1,4 +1,5 @@
 use crate::identity::UserId;
+use chrono::{DateTime, Utc};
 use jiff::tz::TimeZone;
 use std::fmt;
 use uuid::Uuid;
@@ -99,6 +100,7 @@ pub struct Clinic {
     slug: ClinicSlug,
     timezone: ClinicTimezone,
     publication_status: ClinicPublicationStatus,
+    created_at: Option<DateTime<Utc>>,
 }
 
 impl Clinic {
@@ -109,6 +111,24 @@ impl Clinic {
             slug,
             timezone,
             publication_status: ClinicPublicationStatus::Draft,
+            created_at: None,
+        }
+    }
+    pub fn rehydrate(
+        id: ClinicId,
+        name: ClinicName,
+        slug: ClinicSlug,
+        timezone: ClinicTimezone,
+        publication_status: ClinicPublicationStatus,
+        created_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            slug,
+            timezone,
+            publication_status,
+            created_at: Some(created_at),
         }
     }
     pub fn id(&self) -> ClinicId {
@@ -125,6 +145,9 @@ impl Clinic {
     }
     pub fn publication_status(&self) -> ClinicPublicationStatus {
         self.publication_status
+    }
+    pub fn created_at(&self) -> Option<DateTime<Utc>> {
+        self.created_at
     }
 }
 
@@ -159,16 +182,20 @@ impl ClinicMembership {
         if status == MembershipStatus::Active && roles.is_empty() {
             return Err(MembershipError::ActiveWithoutRole);
         }
+        if status == MembershipStatus::Inactive && !roles.is_empty() {
+            return Err(MembershipError::InactiveWithRoles);
+        }
         let mut unique = roles.clone();
         unique.sort_by_key(|role| *role as u8);
         unique.dedup();
         if unique.len() != roles.len() {
             return Err(MembershipError::DuplicateRole);
         }
+        unique.sort_by_key(|role| *role as u8);
         Ok(Self {
             clinic_id,
             user_id,
-            roles,
+            roles: unique,
             status,
         })
     }
@@ -212,6 +239,7 @@ impl std::error::Error for ClinicValueError {}
 pub enum MembershipError {
     ActiveWithoutRole,
     DuplicateRole,
+    InactiveWithRoles,
 }
 impl fmt::Display for MembershipError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -297,6 +325,37 @@ mod tests {
         );
     }
     #[test]
+    fn inactive_membership_without_roles_is_valid() {
+        assert!(
+            ClinicMembership::new(clinic_id(), user_id(), vec![], MembershipStatus::Inactive,)
+                .is_ok()
+        );
+    }
+    #[test]
+    fn inactive_membership_with_owner_role_is_rejected() {
+        assert_eq!(
+            ClinicMembership::new(
+                clinic_id(),
+                user_id(),
+                vec![ClinicRole::Owner],
+                MembershipStatus::Inactive,
+            ),
+            Err(MembershipError::InactiveWithRoles)
+        );
+    }
+    #[test]
+    fn inactive_membership_with_multiple_roles_is_rejected() {
+        assert_eq!(
+            ClinicMembership::new(
+                clinic_id(),
+                user_id(),
+                vec![ClinicRole::Owner, ClinicRole::Professional],
+                MembershipStatus::Inactive,
+            ),
+            Err(MembershipError::InactiveWithRoles)
+        );
+    }
+    #[test]
     fn membership_supports_multiple_distinct_roles() {
         let m = ClinicMembership::new(
             clinic_id(),
@@ -322,13 +381,8 @@ mod tests {
     }
     #[test]
     fn inactive_membership_denies_role_privileges() {
-        let m = ClinicMembership::new(
-            clinic_id(),
-            user_id(),
-            vec![ClinicRole::Owner],
-            MembershipStatus::Inactive,
-        )
-        .unwrap();
+        let m = ClinicMembership::new(clinic_id(), user_id(), vec![], MembershipStatus::Inactive)
+            .unwrap();
         assert!(!m.has_role_in(clinic_id(), ClinicRole::Owner));
     }
     #[test]
@@ -344,14 +398,43 @@ mod tests {
     }
     #[test]
     fn contextual_role_check_denies_inactive_membership() {
-        let m = ClinicMembership::new(
+        let m = ClinicMembership::new(clinic_id(), user_id(), vec![], MembershipStatus::Inactive)
+            .unwrap();
+        assert!(!m.has_role_in(clinic_id(), ClinicRole::Owner));
+    }
+    #[test]
+    fn equivalent_role_sets_have_canonical_order() {
+        let first = ClinicMembership::new(
             clinic_id(),
             user_id(),
-            vec![ClinicRole::Owner],
-            MembershipStatus::Inactive,
+            vec![
+                ClinicRole::Professional,
+                ClinicRole::Owner,
+                ClinicRole::Secretary,
+            ],
+            MembershipStatus::Active,
         )
         .unwrap();
-        assert!(!m.has_role_in(clinic_id(), ClinicRole::Owner));
+        let second = ClinicMembership::new(
+            clinic_id(),
+            user_id(),
+            vec![
+                ClinicRole::Secretary,
+                ClinicRole::Professional,
+                ClinicRole::Owner,
+            ],
+            MembershipStatus::Active,
+        )
+        .unwrap();
+        assert_eq!(first.roles(), second.roles());
+        assert_eq!(
+            first.roles(),
+            &[
+                ClinicRole::Owner,
+                ClinicRole::Secretary,
+                ClinicRole::Professional
+            ]
+        );
     }
     #[test]
     fn contextual_role_check_denies_secretary_owner_privilege() {
