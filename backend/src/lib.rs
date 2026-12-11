@@ -1,5 +1,6 @@
 pub mod application;
 pub mod auth;
+pub mod clinic;
 pub mod config;
 pub mod domain;
 pub mod error;
