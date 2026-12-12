@@ -17,17 +17,25 @@ export class ApiError extends Error {
     super(message);
   }
 }
+export async function authenticatedRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const authenticated = await auth();
+  return api(
+    path,
+    { ...init, headers: { ...authenticated.headers, ...init?.headers } },
+    authenticated.token,
+  );
+}
 async function api<T>(path: string, init?: RequestInit, requestToken?: string): Promise<T> {
   const response = await fetch(`/api/v1${path}`, init);
-  const payload = await response.json().catch(() => ({}));
+  const payload = response.status === 204 ? undefined : await response.json().catch(() => ({}));
   if (response.status === 401 && requestToken) invalidateSessionIfCurrent(requestToken);
   if (!response.ok)
     throw new ApiError(
       response.status,
-      payload.error?.code ?? "unknown_error",
-      payload.error?.message ?? "Request failed",
+      payload?.error?.code ?? "unknown_error",
+      payload?.error?.message ?? "Request failed",
     );
-  return payload.data ?? payload;
+  return (payload?.data ?? payload) as T;
 }
 export function listClinics(): Promise<ClinicSummary[]> {
   return api("/clinics");

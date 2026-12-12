@@ -8,9 +8,9 @@ use bookflow_backend::{
         PostgresGuardedMembershipMutationAdapter,
     },
     config::Config,
-    http::router_with_clinics,
     identity::PostgresIdentityRepository,
     persistence::PostgresAppointmentRepository,
+    platform_administration::PlatformAdministrationService,
 };
 use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
@@ -37,9 +37,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(PostgresClinicMembershipRepository::new(pool.clone())),
         Arc::new(PostgresGuardedMembershipMutationAdapter::new(pool.clone())),
     ));
-    let app = router_with_clinics(
+    let app = bookflow_backend::http::router_with_platform(
         Arc::new(PostgresAppointmentRepository::new(pool.clone())),
-        Arc::new(PostgresIdentityRepository::new(pool)),
+        Arc::new(PostgresIdentityRepository::new(pool.clone())),
         AuthConfig {
             keys: Arc::new(std::collections::HashMap::new()),
             discovery_url: config.auth_discovery_url,
@@ -50,6 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             audience: config.auth_audience.clone(),
         },
         clinic_service,
+        Arc::new(PlatformAdministrationService::new(pool.clone())),
     );
     let listener = tokio::net::TcpListener::bind(config.bind_address).await?;
     axum::serve(listener, app).await?;

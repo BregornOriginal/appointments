@@ -4,7 +4,7 @@ use axum::{
     Json, Router,
     extract::{
         Extension, Path, Query, State,
-        rejection::{JsonRejection, PathRejection},
+        rejection::{JsonRejection, PathRejection, StringRejection},
     },
     http::StatusCode,
     routing::get,
@@ -21,6 +21,9 @@ use crate::{
     domain::{Availability, BookingRequest, ClinicDetail, ClinicSummary},
     error::{ApiError, ClinicApiError},
     identity::{IdentityError, IdentityRepository, UserId},
+    platform_administration::{
+        ClinicOwnerView, PlatformAdministrationError, PlatformAdministrationService,
+    },
     profile::{PatientProfile, PatientProfileInput},
 };
 
@@ -88,6 +91,547 @@ pub fn router_with_clinics(
         .layer(axum::Extension(auth))
         .layer(axum::Extension(identity_repository))
         .layer(axum::Extension(clinic_service))
+}
+
+pub fn router_with_platform(
+    repository: Repository,
+    identity_repository: Arc<dyn IdentityRepository>,
+    auth: crate::auth::AuthConfig,
+    clinic_service: Arc<ClinicApplicationService>,
+    platform_service: Arc<PlatformAdministrationService>,
+) -> Router {
+    let platform_identity = identity_repository.clone();
+    let platform_auth = auth.clone();
+    router_with_clinics(repository, identity_repository, auth, clinic_service)
+        .route("/api/v1/admin/me", get(platform_me))
+        .route("/api/v1/admin/clinics", get(platform_clinics))
+        .route(
+            "/api/v1/admin/clinics/{clinic_id}",
+            get(platform_clinic_detail),
+        )
+        .route(
+            "/api/v1/admin/clinics",
+            axum::routing::post(platform_create_clinic),
+        )
+        .route(
+            "/api/v1/admin/clinics/{clinic_id}/publish",
+            axum::routing::post(platform_publish_clinic),
+        )
+        .route(
+            "/api/v1/admin/clinics/{clinic_id}/unpublish",
+            axum::routing::post(platform_unpublish_clinic),
+        )
+        .route(
+            "/api/v1/admin/clinics/{clinic_id}/owners",
+            get(platform_owners),
+        )
+        .route(
+            "/api/v1/admin/clinics/{clinic_id}/owners/{user_id}",
+            axum::routing::put(platform_assign_owner),
+        )
+        .route(
+            "/api/v1/admin/clinics/{clinic_id}/owners/{user_id}",
+            axum::routing::delete(platform_revoke_owner),
+        )
+        .route(
+            "/api/v1/admin/users/eligible-owners",
+            get(platform_eligible_owners),
+        )
+        .layer(axum::Extension(platform_service))
+        .layer(axum::Extension(platform_identity))
+        .layer(axum::Extension(platform_auth))
+}
+
+#[derive(Serialize)]
+struct PlatformMeResponse {
+    user_id: Uuid,
+    status: &'static str,
+}
+
+#[derive(Serialize)]
+struct PlatformClinicResponse {
+    clinic_id: Uuid,
+    name: String,
+    slug: String,
+    timezone: String,
+    publication_status: &'static str,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Serialize)]
+struct PlatformClinicPageResponse {
+    items: Vec<PlatformClinicResponse>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PlatformClinicQuery {
+    limit: Option<i64>,
+    cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct EligibleOwnerQuery {
+    limit: Option<i64>,
+    cursor: Option<String>,
+    user_id_prefix: Option<String>,
+}
+
+#[derive(Serialize)]
+struct EligibleOwnerResponse {
+    user_id: Uuid,
+}
+
+#[derive(Serialize)]
+struct EligibleOwnerPageResponse {
+    items: Vec<EligibleOwnerResponse>,
+    next_cursor: Option<String>,
+}
+
+struct PlatformHttpError(PlatformAdministrationError);
+
+impl axum::response::IntoResponse for PlatformHttpError {
+    fn into_response(self) -> axum::response::Response {
+        let (status, code, message) = match self.0 {
+            PlatformAdministrationError::Forbidden => (
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "You are not authorized to perform this operation.",
+            ),
+            PlatformAdministrationError::NotFound => (
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "The requested resource was not found.",
+            ),
+            PlatformAdministrationError::Validation(_) => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "The request is invalid.",
+            ),
+            PlatformAdministrationError::BusinessConflict(_) => (
+                StatusCode::CONFLICT,
+                "state_conflict",
+                "The requested state change conflicts with current state.",
+            ),
+            PlatformAdministrationError::Concurrency => (
+                StatusCode::CONFLICT,
+                "state_conflict",
+                "The requested state change conflicts with current state.",
+            ),
+            PlatformAdministrationError::AuthorityPersistence(_)
+            | PlatformAdministrationError::Persistence(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "An internal error occurred.",
+            ),
+        };
+        (
+            status,
+            Json(serde_json::json!({"error":{"code":code,"message":message}})),
+        )
+            .into_response()
+    }
+}
+
+async fn platform_authorized_actor(
+    identity_repository: &dyn IdentityRepository,
+    service: &PlatformAdministrationService,
+    identity: &AuthenticatedIdentity,
+) -> Result<UserId, PlatformHttpError> {
+    let actor = identity_repository
+        .find_user_id(&identity.external)
+        .await
+        .map_err(|_| {
+            PlatformHttpError(PlatformAdministrationError::Persistence(
+                crate::platform_administration::PlatformPersistenceError::Integrity(
+                    "identity persistence failure".into(),
+                ),
+            ))
+        })?
+        .ok_or(PlatformHttpError(PlatformAdministrationError::Forbidden))?;
+    let authority = service
+        .current_authority(actor)
+        .await
+        .map_err(PlatformHttpError)?;
+    if authority.is_none_or(|value| !value.is_active()) {
+        return Err(PlatformHttpError(PlatformAdministrationError::Forbidden));
+    }
+    Ok(actor)
+}
+
+async fn platform_me(
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<PlatformAdministrationService>>,
+    identity: AuthenticatedIdentity,
+) -> Result<Json<PlatformMeResponse>, PlatformHttpError> {
+    let actor =
+        platform_authorized_actor(identity_repository.as_ref(), service.as_ref(), &identity)
+            .await?;
+    let authority = service
+        .current_authority(actor)
+        .await
+        .map_err(PlatformHttpError)?
+        .ok_or(PlatformHttpError(PlatformAdministrationError::Forbidden))?;
+    if !authority.is_active() {
+        return Err(PlatformHttpError(PlatformAdministrationError::Forbidden));
+    }
+    Ok(Json(PlatformMeResponse {
+        user_id: actor.as_uuid(),
+        status: "active",
+    }))
+}
+
+async fn platform_eligible_owners(
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<PlatformAdministrationService>>,
+    identity: AuthenticatedIdentity,
+    query: Result<Query<EligibleOwnerQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<EligibleOwnerPageResponse>, PlatformHttpError> {
+    let actor =
+        platform_authorized_actor(identity_repository.as_ref(), service.as_ref(), &identity)
+            .await?;
+    let Query(query) = query.map_err(|_| {
+        PlatformHttpError(PlatformAdministrationError::Validation(
+            "invalid query".into(),
+        ))
+    })?;
+    let page = service
+        .list_eligible_owners_page(
+            actor,
+            query.limit.unwrap_or(50),
+            query.cursor.as_deref(),
+            query.user_id_prefix.as_deref(),
+        )
+        .await
+        .map_err(PlatformHttpError)?;
+    Ok(Json(EligibleOwnerPageResponse {
+        items: page
+            .items
+            .into_iter()
+            .map(|user_id| EligibleOwnerResponse {
+                user_id: user_id.as_uuid(),
+            })
+            .collect(),
+        next_cursor: page.next_cursor,
+    }))
+}
+
+async fn platform_clinics(
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<PlatformAdministrationService>>,
+    identity: AuthenticatedIdentity,
+    query: Result<Query<PlatformClinicQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<PlatformClinicPageResponse>, PlatformHttpError> {
+    let actor =
+        platform_authorized_actor(identity_repository.as_ref(), service.as_ref(), &identity)
+            .await?;
+    let authority = service
+        .current_authority(actor)
+        .await
+        .map_err(PlatformHttpError)?
+        .ok_or(PlatformHttpError(PlatformAdministrationError::Forbidden))?;
+    if !authority.is_active() {
+        return Err(PlatformHttpError(PlatformAdministrationError::Forbidden));
+    }
+    let Query(query) = query.map_err(|_| {
+        PlatformHttpError(PlatformAdministrationError::Validation(
+            "invalid query".into(),
+        ))
+    })?;
+    let page = service
+        .list_clinics_page(actor, query.limit.unwrap_or(50), query.cursor.as_deref())
+        .await
+        .map_err(PlatformHttpError)?;
+    Ok(Json(PlatformClinicPageResponse {
+        items: page
+            .items
+            .into_iter()
+            .map(|clinic| PlatformClinicResponse {
+                clinic_id: clinic.id().as_uuid(),
+                name: clinic.name().as_str().to_owned(),
+                slug: clinic.slug().as_str().to_owned(),
+                timezone: clinic.timezone().as_str().to_owned(),
+                publication_status: if clinic.publication_status()
+                    == crate::clinic::ClinicPublicationStatus::Published
+                {
+                    "published"
+                } else {
+                    "draft"
+                },
+                created_at: clinic.created_at().unwrap(),
+            })
+            .collect(),
+        next_cursor: page.next_cursor,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreatePlatformClinicRequest {
+    name: String,
+    slug: String,
+    timezone: String,
+}
+
+fn platform_clinic_response(clinic: crate::clinic::Clinic) -> PlatformClinicResponse {
+    PlatformClinicResponse {
+        clinic_id: clinic.id().as_uuid(),
+        name: clinic.name().as_str().to_owned(),
+        slug: clinic.slug().as_str().to_owned(),
+        timezone: clinic.timezone().as_str().to_owned(),
+        publication_status: if clinic.publication_status()
+            == crate::clinic::ClinicPublicationStatus::Published
+        {
+            "published"
+        } else {
+            "draft"
+        },
+        created_at: clinic.created_at().unwrap(),
+    }
+}
+
+async fn platform_clinic_detail(
+    path: Result<Path<Uuid>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<PlatformAdministrationService>>,
+    identity: AuthenticatedIdentity,
+) -> Result<Json<PlatformClinicResponse>, PlatformHttpError> {
+    let actor =
+        platform_authorized_actor(identity_repository.as_ref(), service.as_ref(), &identity)
+            .await?;
+    let Path(id) = path.map_err(|_| {
+        PlatformHttpError(PlatformAdministrationError::Validation(
+            "invalid path".into(),
+        ))
+    })?;
+    service
+        .read_clinic(actor, ClinicId::new(id))
+        .await
+        .map(platform_clinic_response)
+        .map(Json)
+        .map_err(PlatformHttpError)
+}
+
+async fn platform_create_clinic(
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<PlatformAdministrationService>>,
+    identity: AuthenticatedIdentity,
+    body: Result<String, StringRejection>,
+) -> Result<(StatusCode, Json<PlatformClinicResponse>), PlatformHttpError> {
+    let actor =
+        platform_authorized_actor(identity_repository.as_ref(), service.as_ref(), &identity)
+            .await?;
+    let body = body.map_err(|_| {
+        PlatformHttpError(PlatformAdministrationError::Validation(
+            "invalid request".into(),
+        ))
+    })?;
+    let request: CreatePlatformClinicRequest = serde_json::from_str(&body).map_err(|_| {
+        PlatformHttpError(PlatformAdministrationError::Validation(
+            "invalid request".into(),
+        ))
+    })?;
+    service
+        .create_clinic(actor, &request.name, &request.slug, &request.timezone)
+        .await
+        .map(platform_clinic_response)
+        .map(|value| (StatusCode::CREATED, Json(value)))
+        .map_err(PlatformHttpError)
+}
+
+async fn parse_empty_mutation(
+    body: Result<String, StringRejection>,
+) -> Result<(), PlatformHttpError> {
+    let body = body.map_err(|_| {
+        PlatformHttpError(PlatformAdministrationError::Validation(
+            "invalid request".into(),
+        ))
+    })?;
+    if body.trim().is_empty() {
+        return Ok(());
+    }
+    let value: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
+        PlatformHttpError(PlatformAdministrationError::Validation(
+            "invalid request".into(),
+        ))
+    })?;
+    if value.as_object().is_some_and(|object| object.is_empty()) {
+        Ok(())
+    } else {
+        Err(PlatformHttpError(PlatformAdministrationError::Validation(
+            "invalid request".into(),
+        )))
+    }
+}
+
+async fn platform_publish_clinic(
+    path: Result<Path<Uuid>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<PlatformAdministrationService>>,
+    identity: AuthenticatedIdentity,
+    body: Result<String, StringRejection>,
+) -> Result<Json<PlatformClinicResponse>, PlatformHttpError> {
+    let actor =
+        platform_authorized_actor(identity_repository.as_ref(), service.as_ref(), &identity)
+            .await?;
+    parse_empty_mutation(body).await?;
+    let Path(id) = path.map_err(|_| {
+        PlatformHttpError(PlatformAdministrationError::Validation(
+            "invalid path".into(),
+        ))
+    })?;
+    service
+        .publish_clinic_state(actor, ClinicId::new(id))
+        .await
+        .map(platform_clinic_response)
+        .map(Json)
+        .map_err(PlatformHttpError)
+}
+
+async fn platform_unpublish_clinic(
+    path: Result<Path<Uuid>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<PlatformAdministrationService>>,
+    identity: AuthenticatedIdentity,
+    body: Result<String, StringRejection>,
+) -> Result<Json<PlatformClinicResponse>, PlatformHttpError> {
+    let actor =
+        platform_authorized_actor(identity_repository.as_ref(), service.as_ref(), &identity)
+            .await?;
+    parse_empty_mutation(body).await?;
+    let Path(id) = path.map_err(|_| {
+        PlatformHttpError(PlatformAdministrationError::Validation(
+            "invalid path".into(),
+        ))
+    })?;
+    service
+        .unpublish_clinic_state(actor, ClinicId::new(id))
+        .await
+        .map(platform_clinic_response)
+        .map(Json)
+        .map_err(PlatformHttpError)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyOwnerMutation {}
+
+fn owner_view_response(view: ClinicOwnerView, clinic_id: ClinicId) -> MembershipResponse {
+    MembershipResponse {
+        clinic_id: clinic_id.as_uuid(),
+        user_id: view.user_id.as_uuid(),
+        status: match view.status {
+            MembershipStatus::Active => "active",
+            MembershipStatus::Inactive => "inactive",
+        },
+        roles: view
+            .roles
+            .iter()
+            .map(|role| match role {
+                ClinicRole::Owner => "owner",
+                ClinicRole::Secretary => "secretary",
+                ClinicRole::Professional => "professional",
+            })
+            .collect(),
+    }
+}
+
+#[derive(Serialize)]
+struct OwnerPageResponse {
+    items: Vec<MembershipResponse>,
+    next_cursor: Option<String>,
+}
+
+async fn platform_owners(
+    path: Result<Path<Uuid>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<PlatformAdministrationService>>,
+    identity: AuthenticatedIdentity,
+    query: Result<Query<PlatformClinicQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<OwnerPageResponse>, PlatformHttpError> {
+    let actor =
+        platform_authorized_actor(identity_repository.as_ref(), service.as_ref(), &identity)
+            .await?;
+    let Path(clinic_id) = path.map_err(|_| {
+        PlatformHttpError(PlatformAdministrationError::Validation(
+            "invalid path".into(),
+        ))
+    })?;
+    let Query(query) = query.map_err(|_| {
+        PlatformHttpError(PlatformAdministrationError::Validation(
+            "invalid query".into(),
+        ))
+    })?;
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=100).contains(&limit) {
+        return Err(PlatformHttpError(PlatformAdministrationError::Validation(
+            "invalid limit".into(),
+        )));
+    }
+    let page = service
+        .list_owners_page(
+            actor,
+            ClinicId::new(clinic_id),
+            limit,
+            query.cursor.as_deref(),
+        )
+        .await
+        .map_err(PlatformHttpError)?;
+    let items = page
+        .items
+        .into_iter()
+        .map(|owner| owner_view_response(owner, ClinicId::new(clinic_id)))
+        .collect();
+    let next_cursor = page.next_cursor;
+    Ok(Json(OwnerPageResponse { items, next_cursor }))
+}
+
+async fn platform_assign_owner(
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<PlatformAdministrationService>>,
+    identity: AuthenticatedIdentity,
+    body: Result<String, StringRejection>,
+) -> Result<Json<MembershipResponse>, PlatformHttpError> {
+    let actor =
+        platform_authorized_actor(identity_repository.as_ref(), service.as_ref(), &identity)
+            .await?;
+    parse_empty_mutation(body).await?;
+    let Path((clinic_id, user_id)) = path.map_err(|_| {
+        PlatformHttpError(PlatformAdministrationError::Validation(
+            "invalid path".into(),
+        ))
+    })?;
+    let clinic_id = ClinicId::new(clinic_id);
+    let target = UserId::new(user_id);
+    let view = service
+        .assign_owner_state(actor, clinic_id, target)
+        .await
+        .map_err(PlatformHttpError)?;
+    Ok(Json(owner_view_response(view, clinic_id)))
+}
+
+async fn platform_revoke_owner(
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<PlatformAdministrationService>>,
+    identity: AuthenticatedIdentity,
+    body: Result<String, StringRejection>,
+) -> Result<StatusCode, PlatformHttpError> {
+    let actor =
+        platform_authorized_actor(identity_repository.as_ref(), service.as_ref(), &identity)
+            .await?;
+    parse_empty_mutation(body).await?;
+    let Path((clinic_id, user_id)) = path.map_err(|_| {
+        PlatformHttpError(PlatformAdministrationError::Validation(
+            "invalid path".into(),
+        ))
+    })?;
+    service
+        .revoke_owner(actor, ClinicId::new(clinic_id), UserId::new(user_id))
+        .await
+        .map_err(PlatformHttpError)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Serialize)]

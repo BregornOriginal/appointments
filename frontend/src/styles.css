@@ -5,9 +5,221 @@
 body {
   margin: 0;
   font-family: system-ui, sans-serif;
+  color: #172033;
+  background: #f4f7fb;
 }
 .app {
-  margin: 2rem;
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 4rem;
+}
+.app > h1 {
+  margin: 0 0 1.5rem;
+  color: #123b68;
+  font-size: clamp(2rem, 4vw, 3rem);
+}
+.app-section,
+.administration-panel {
+  margin: 1rem 0;
+  padding: 1.25rem;
+  background: #fff;
+  border: 1px solid #d7e0ec;
+  border-radius: 0.8rem;
+  box-shadow: 0 0.25rem 1rem rgb(30 64 100 / 8%);
+}
+.app-section h2,
+.app-section h3,
+.administration-panel h2,
+.administration-panel h3,
+.administration-panel h4 {
+  margin-top: 0;
+  color: #123b68;
+}
+button,
+input,
+select {
+  font: inherit;
+}
+button {
+  border: 1px solid #2563a6;
+  border-radius: 0.45rem;
+  padding: 0.55rem 0.85rem;
+  color: #123b68;
+  background: #fff;
+  cursor: pointer;
+}
+button:hover:not(:disabled) {
+  background: #edf5ff;
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 3px solid #f59e0b;
+  outline-offset: 2px;
+}
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.primary-button,
+.nav-button {
+  color: #fff;
+  background: #1769aa;
+}
+.nav-button {
+  margin-bottom: 1rem;
+}
+.secondary-button {
+  border-color: #94a3b8;
+}
+.admin-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  border-bottom: 1px solid #d7e0ec;
+  margin-bottom: 1rem;
+  padding-bottom: 0.75rem;
+}
+.admin-badge {
+  color: #475569;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+.clinic-form,
+.clinic-detail,
+.administration-panel section {
+  display: grid;
+  gap: 0.8rem;
+}
+.clinic-form label,
+.clinic-section label {
+  display: grid;
+  gap: 0.35rem;
+  color: #334155;
+  font-weight: 650;
+}
+.form-control,
+.app select,
+.app input:not([type="radio"]):not([type="checkbox"]) {
+  min-width: 0;
+  border: 1px solid #8da3bb;
+  border-radius: 0.4rem;
+  padding: 0.55rem 0.65rem;
+  background: #fff;
+}
+.form-hint {
+  margin: 0;
+  color: #52657d;
+  font-size: 0.9rem;
+}
+.error-message,
+[role="alert"] {
+  border-left: 4px solid #c2410c;
+  padding: 0.65rem 0.8rem;
+  color: #9a3412;
+  background: #fff7ed;
+}
+[role="status"] {
+  border-left: 4px solid #15803d;
+  padding: 0.65rem 0.8rem;
+  color: #166534;
+  background: #f0fdf4;
+}
+.administration-panel ul {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.clinic-row {
+  overflow: hidden;
+  border: 1px solid #d7e0ec;
+  border-radius: 0.5rem;
+}
+.clinic-row-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  width: 100%;
+  border: 0;
+  text-align: left;
+}
+.clinic-row-button small {
+  display: block;
+  margin-top: 0.25rem;
+  color: #64748b;
+}
+.publication-status {
+  display: inline-block;
+  width: fit-content;
+  border-radius: 999px;
+  padding: 0.2rem 0.6rem;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+.publication-status.draft {
+  color: #854d0e;
+  background: #fef9c3;
+}
+.publication-status.published {
+  color: #166534;
+  background: #dcfce7;
+}
+.publication-button {
+  justify-self: start;
+}
+.clinic-detail {
+  border-top: 3px solid #1769aa;
+  padding-top: 1rem;
+}
+.administration-panel section {
+  border-top: 1px solid #d7e0ec;
+  padding-top: 1rem;
+}
+.administration-panel li button {
+  margin-left: 0.75rem;
+}
+.owner-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.4rem;
+}
+.owner-identity {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+code {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .app {
+    padding: 1rem 0.75rem 3rem;
+  }
+  .admin-heading,
+  .clinic-row-button {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .clinic-row-button {
+    gap: 0.65rem;
+  }
+  .clinic-row-button .publication-status {
+    align-self: flex-start;
+  }
+  .owner-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .owner-row button {
+    margin-left: 0;
+  }
 }
 .profile-form {
   display: grid;

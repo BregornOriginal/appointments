@@ -1,6 +1,6 @@
 # BookFlow — M4.3.1 Application Services and Contextual Authorization
 
-Status: M4.3 accepted locally; remote CI verification remains pending.
+Status: M4.3 closed; remote CI quality evidence is recorded below. This document remains M4-only.
 
 ## 1. Scope and non-goals
 
@@ -57,7 +57,7 @@ The following is the proposed M4.3 baseline. A blank cell means deny by default,
 | Role management | Grant/revoke Secretary or Professional on non-owner membership | Yes | No | No | M4.3 policy; execution deferred to M4.3.3 |
 | Role management | Grant/revoke Owner | No | No | No | Reserved for global administrator in M5 |
 | Role management | Modify own roles | No | No | No | M4.3 deny-by-default |
-| Services | Read clinic services | Yes | Yes | Yes | M4.3 read scope |
+| Services | Read clinic services | Deferred | Deferred | Deferred | Not implemented in M4.3 |
 | Services | Create/update/deactivate services | Yes | Yes | No | Deferred mutation implementation |
 | Appointments | Read clinic appointments | Deferred | Deferred | Deferred | Patient privacy policy required |
 | Appointments | Create appointment for authenticated patient | Independent | Independent | Independent | Existing authenticated patient path; no ClinicMembership required |
@@ -252,13 +252,13 @@ No historical or acceptance database may be accessed. No automatic retries, glob
 
 ## 14. M4.3.4 final acceptance
 
-The protected HTTP API is implemented with four routes: personal membership listing, authorized clinic read, authorized clinic membership listing, and guarded membership replacement. Protected requests derive the actor from the validated identity mapping; client-supplied clinic, user, role, and authorization fields are rejected. The public contracts are `401` for missing authentication, `403 forbidden` for denied operations in visible clinics or unlinked personal listing, `404 not_found` for invisible protected resources, `400 invalid_request` for validation failures, and generic `500 internal_error` for persistence failures.
+The protected HTTP API is implemented with four routes: personal membership listing, authorized clinic read, authorized clinic membership listing, and guarded membership replacement. Protected requests derive the actor from the validated identity mapping; client-supplied clinic, user, role, and authorization fields are rejected. The public contracts are `401` for missing authentication, `403 forbidden` for denied operations in visible clinics or unlinked personal listing, `404 not_found` for invisible protected resources, `400 invalid_request` for validation failures, and generic `500 internal_error` for persistence failures. The earlier permission-matrix wording for “Read clinic services” is corrected: clinic-service reading is not an implemented M4.3 scope item.
 
 The accepted permission matrix is: Owner, Secretary, and Professional may read visible clinic metadata; Owner and Secretary may list clinic memberships; only Owner may manage non-owner memberships and Secretary/Professional roles; Owner assignment, owner modification, self-modification, publication, and ownerless-clinic recovery remain prohibited or deferred to M5. Patient authorization remains independent of organizational clinic membership.
 
-Final local evidence: 108 unit tests, 236 all-target backend tests, 6 PostgreSQL HTTP tests covering HM-01 through HM-17, 14 HTTP mock tests, 21 guarded mutation tests, 8 existing HTTP authentication tests, and 23 frontend Vitest tests. PostgreSQL verification used a disposable PostgreSQL 17 instance and real authenticated router requests. The frontend test, lint, and production build scripts passed. Rust and frontend coverage/security CI evidence remains a remote CI responsibility for the published commit.
+Final evidence: 236 backend tests and 23 frontend Vitest tests passed, for 259 total. PostgreSQL verification used a disposable PostgreSQL 17 instance; no historical or acceptance database was accessed. Residual HTTP limitations: the published HTTP mutation test does not independently exercise every inactive-actor scenario; the equivalent authorization rule is covered at the guarded-adapter layer. Full persisted-state snapshot assertions are concentrated in anti-enumeration and rollback scenarios. HM numbering must not imply stronger traceability than the published tests provide.
 
-M4 LOCAL QUALITY PASS: accepted locally. CI QUALITY PASS: pending remote verification. Proposed commit message: `feat(clinics): implement contextual authorization and protected management API`.
+M4 LOCAL QUALITY PASS and CI QUALITY PASS: closed. Preserve BF-M3-TECH-001, BF-TECH-002, and BF-M4-025. Chrono remains installed; only chrono-tz was replaced by jiff. The existing security advisory exception and its review date are unchanged.
 
 ## 13. M4.3.3 implementation finalization
 
@@ -276,4 +276,4 @@ The authorization module has 35 passing unit tests. M4.3.3 adds application-serv
 
 ## 14. Baseline evidence
 
-M4.2.2 closed at commit `453cdc45a47a11d7b5731a729d127b8e51f82324`. GitHub Actions run `48697114571` passed 7/7 jobs. The verified M4.2.2 baseline was 148 Rust tests and 23 Vitest tests, 171 total; GitHub Actions reported Rust line coverage of 90.52%. M4.3.2 adds the read-only policy module and 35 unit tests locally; it remains uncommitted and has no CI claim.
+M4.2.2 closed at commit `453cdc45a47a11d7b5731a729d127b8e51f82324`. GitHub Actions run `48697114571` passed 7/7 jobs. M4.3 CI closure was verified for commit `85637af93bafaa24c7b1e412ea582d0949db4f0f` in run `48908063330`: 7/7 jobs passed, 259 tests passed, Rust coverage was 90.85% regions, 87.70% functions, and 92.60% lines; frontend coverage was 71.91% statements, 57.18% branches, 75.53% functions, and 74.03% lines. This is M4 closure evidence, not M5 implementation evidence.

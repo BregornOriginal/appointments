@@ -13,6 +13,7 @@ import {
   saveProfile,
 } from "../api/client";
 import type { PatientProfileInput } from "../types/profile";
+import { PlatformAdministration } from "../platform/PlatformAdministration";
 
 const profileLabels = {
   first_name: "Nombre",
@@ -71,7 +72,9 @@ export function App() {
   const [selectedSlot, setSelectedSlot] = useState<Availability["slots"][number]>();
   const [reservationPending, setReservationPending] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [platformReady, setPlatformReady] = useState(false);
   const clinicRequest = useRef(0);
+  const catalogRequest = useRef(0);
   const availabilityRequest = useRef(0);
   const privateGeneration = useRef(0);
   const previousUser = useRef<string | undefined>(undefined);
@@ -200,11 +203,34 @@ export function App() {
       })
       .finally(() => {
         if (active) setLoading(false);
+        if (active) setPlatformReady(true);
       });
     return () => {
       active = false;
     };
   }, []);
+  async function refreshPublicCatalog() {
+    const request = ++catalogRequest.current;
+    try {
+      const items = await listClinics();
+      if (request !== catalogRequest.current) return;
+      setClinics(items);
+      if (slug && !items.some((item) => item.slug === slug)) {
+        clinicRequest.current += 1;
+        availabilityRequest.current += 1;
+        setSlug("");
+        setClinic(undefined);
+        setProfessional("");
+        setService("");
+        setAvailability(undefined);
+        setSelectedSlot(undefined);
+      }
+    } catch (cause) {
+      if (request === catalogRequest.current)
+        setError("No se pudo actualizar el catálogo público.");
+      throw cause;
+    }
+  }
   async function chooseClinic(value: string) {
     const request = ++clinicRequest.current;
     availabilityRequest.current += 1;
@@ -317,7 +343,8 @@ export function App() {
   return (
     <main className="app">
       <h1>BookFlow</h1>
-      <section>
+      <PlatformAdministration ready={platformReady} onPublicationChanged={refreshPublicCatalog} />
+      <section className="app-section profile-section">
         <h3>Mi perfil</h3>
         {auth.status !== "authenticated" ? (
           <p>Iniciá sesión para completar tu perfil.</p>
@@ -406,7 +433,7 @@ export function App() {
           </>
         )}
       </section>
-      <section>
+      <section className="app-section auth-section">
         {auth.status === "initializing" && <p>Iniciando sesión…</p>}
         {auth.status === "provisioning" && <p>Preparando tu cuenta…</p>}
         {auth.status === "error" && (
@@ -424,7 +451,7 @@ export function App() {
           <button onClick={() => void auth.logout()}>Cerrar sesión</button>
         )}
       </section>
-      <section>
+      <section className="app-section catalog-section">
         <h2>Clínicas publicadas</h2>
         {loading ? (
           <p>Cargando…</p>
@@ -442,7 +469,7 @@ export function App() {
         )}
       </section>
       {clinic && (
-        <section>
+        <section className="app-section clinic-section">
           <h2>{clinic.summary.name}</h2>
           <label>
             Profesional
@@ -525,7 +552,7 @@ export function App() {
           )}
         </section>
       )}
-      <section>
+      <section className="app-section appointments-section">
         <h2>Mis turnos</h2>
         <button onClick={refreshAppointments} disabled={auth.status !== "authenticated"}>
           Actualizar turnos

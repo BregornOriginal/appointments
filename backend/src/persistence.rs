@@ -252,27 +252,59 @@ impl AppointmentRepository for PostgresAppointmentRepository {
                 ends_at,
                 status: AppointmentStatus::Confirmed,
             };
-
-            insert_with_retry(appointment, |candidate| async move {
-                sqlx::query(
+            for attempt in 1..=MAX_INSERT_ATTEMPTS {
+                let mut tx = self.pool.begin().await.map_err(|_| DomainError::Internal)?;
+                sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|_| DomainError::Internal)?;
+                let published: bool = sqlx::query_scalar(
+                    "SELECT publication_status = 'published' FROM clinics WHERE id=$1 FOR UPDATE",
+                )
+                .bind(appointment.clinic_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|_| DomainError::Internal)?
+                .ok_or(DomainError::NotFound)?;
+                if !published {
+                    return Err(DomainError::NotFound);
+                }
+                let result = sqlx::query(
                     "INSERT INTO appointments \
                      (id, clinic_id, patient_id, professional_id, \
                       service_id, starts_at, ends_at, status) \
                      VALUES ($1,$2,$3,$4,$5,$6,$7,'confirmed')",
                 )
-                .bind(candidate.id)
-                .bind(candidate.clinic_id)
-                .bind(candidate.patient_id)
-                .bind(candidate.professional_id)
-                .bind(candidate.service_id)
-                .bind(candidate.starts_at)
-                .bind(candidate.ends_at)
-                .execute(&self.pool)
-                .await
-                .map(|_| ())
-                .map_err(|error| classify_insert_error(&error))
-            })
-            .await
+                .bind(appointment.id)
+                .bind(appointment.clinic_id)
+                .bind(appointment.patient_id)
+                .bind(appointment.professional_id)
+                .bind(appointment.service_id)
+                .bind(appointment.starts_at)
+                .bind(appointment.ends_at)
+                .execute(&mut *tx)
+                .await;
+                match result {
+                    Ok(_) => {
+                        tx.commit().await.map_err(|_| DomainError::Internal)?;
+                        if attempt > 1 {
+                            tracing::info!(attempts = attempt, "appointment_insert_recovered");
+                        }
+                        return Ok(appointment);
+                    }
+                    Err(error) => match classify_insert_error(&error) {
+                        InsertFailure::Conflict => return Err(DomainError::AppointmentConflict),
+                        InsertFailure::Deadlock if attempt < MAX_INSERT_ATTEMPTS => {
+                            tx.rollback().await.map_err(|_| DomainError::Internal)?;
+                            tokio::time::sleep(INSERT_RETRY_DELAY).await;
+                        }
+                        InsertFailure::Deadlock | InsertFailure::Other => {
+                            return Err(DomainError::Internal);
+                        }
+                    },
+                }
+            }
+            Err(DomainError::Internal)
         })
     }
 }
@@ -328,6 +360,7 @@ fn classify_insert_error(error: &sqlx::Error) -> InsertFailure {
     }
 }
 
+#[allow(dead_code)]
 async fn insert_with_retry<F, Fut>(
     appointment: Appointment,
     mut insert: F,

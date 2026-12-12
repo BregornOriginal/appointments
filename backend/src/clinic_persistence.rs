@@ -199,7 +199,9 @@ fn map_application_error(source: sqlx::Error) -> ClinicApplicationError {
     ClinicApplicationError::from(classify_sqlx_error(source))
 }
 
-fn clinic_from_row(row: &sqlx::postgres::PgRow) -> Result<Clinic, ClinicPersistenceError> {
+pub(crate) fn clinic_from_row(
+    row: &sqlx::postgres::PgRow,
+) -> Result<Clinic, ClinicPersistenceError> {
     let id: Uuid = row
         .try_get("id")
         .map_err(|e| ClinicPersistenceError::Integrity(e.to_string()))?;
@@ -397,7 +399,7 @@ async fn read_memberships(
     hydrate_memberships(rows)
 }
 
-async fn read_memberships_in_transaction(
+pub(crate) async fn read_memberships_in_transaction(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     clinic_id: Option<Uuid>,
     user_id: Option<Uuid>,
@@ -417,7 +419,7 @@ async fn read_memberships_in_transaction(
     hydrate_memberships(rows)
 }
 
-async fn persist_membership_in_transaction(
+pub(crate) async fn persist_membership_in_transaction(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     membership: &ClinicMembership,
 ) -> Result<(), ClinicPersistenceError> {

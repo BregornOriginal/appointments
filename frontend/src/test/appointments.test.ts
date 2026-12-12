@@ -216,6 +216,10 @@ test("selecting a slot opens confirmation without posting", async () => {
     } as Response)
     .mockResolvedValueOnce({
       ok: true,
+      json: async () => ({ data: { user_id: "patient-1", status: "active" } }),
+    } as Response)
+    .mockResolvedValueOnce({
+      ok: true,
       json: async () => ({
         data: {
           summary: { id: "clinic", slug: "demo", name: "Demo Clinic", timezone: "UTC" },

@@ -146,6 +146,12 @@ impl Clinic {
     pub fn publication_status(&self) -> ClinicPublicationStatus {
         self.publication_status
     }
+    pub fn publish(&mut self) {
+        self.publication_status = ClinicPublicationStatus::Published;
+    }
+    pub fn unpublish(&mut self) {
+        self.publication_status = ClinicPublicationStatus::Draft;
+    }
     pub fn created_at(&self) -> Option<DateTime<Utc>> {
         self.created_at
     }
