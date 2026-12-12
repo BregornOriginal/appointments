@@ -1,7 +1,15 @@
 use std::sync::Arc;
 
 use bookflow_backend::{
-    auth::AuthConfig, config::Config, http::router, identity::PostgresIdentityRepository,
+    auth::AuthConfig,
+    clinic_application::ClinicApplicationService,
+    clinic_persistence::{
+        PostgresClinicMembershipRepository, PostgresClinicRepository,
+        PostgresGuardedMembershipMutationAdapter,
+    },
+    config::Config,
+    http::router_with_clinics,
+    identity::PostgresIdentityRepository,
     persistence::PostgresAppointmentRepository,
 };
 use sqlx::postgres::PgPoolOptions;
@@ -24,7 +32,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.auth_allow_http,
         config.auth_allowed_jwks_origin.clone(),
     )?;
-    let app = router(
+    let clinic_service = Arc::new(ClinicApplicationService::new(
+        Arc::new(PostgresClinicRepository::new(pool.clone())),
+        Arc::new(PostgresClinicMembershipRepository::new(pool.clone())),
+        Arc::new(PostgresGuardedMembershipMutationAdapter::new(pool.clone())),
+    ));
+    let app = router_with_clinics(
         Arc::new(PostgresAppointmentRepository::new(pool.clone())),
         Arc::new(PostgresIdentityRepository::new(pool)),
         AuthConfig {
@@ -36,6 +49,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             issuer: config.auth_issuer.clone(),
             audience: config.auth_audience.clone(),
         },
+        clinic_service,
     );
     let listener = tokio::net::TcpListener::bind(config.bind_address).await?;
     axum::serve(listener, app).await?;

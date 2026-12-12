@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{Extension, Path, Query, State, rejection::JsonRejection},
+    extract::{
+        Extension, Path, Query, State,
+        rejection::{JsonRejection, PathRejection},
+    },
     http::StatusCode,
     routing::get,
 };
@@ -13,8 +16,10 @@ use uuid::Uuid;
 use crate::{
     application::{AppointmentRepository, book},
     auth::AuthenticatedIdentity,
+    clinic::{ClinicId, ClinicMembership, ClinicRole, MembershipStatus},
+    clinic_application::{ClinicApplicationError, ClinicApplicationService},
     domain::{Availability, BookingRequest, ClinicDetail, ClinicSummary},
-    error::ApiError,
+    error::{ApiError, ClinicApiError},
     identity::{IdentityError, IdentityRepository, UserId},
     profile::{PatientProfile, PatientProfileInput},
 };
@@ -39,6 +44,12 @@ pub fn router(
     identity_repository: Arc<dyn IdentityRepository>,
     auth: crate::auth::AuthConfig,
 ) -> Router {
+    base_router(repository)
+        .layer(axum::Extension(auth))
+        .layer(axum::Extension(identity_repository))
+}
+
+fn base_router(repository: Repository) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/api/v1/me", get(me))
@@ -51,9 +62,180 @@ pub fn router(
         .route("/api/v1/clinics", get(list_clinics))
         .route("/api/v1/clinics/{slug}", get(get_clinic))
         .route("/api/v1/clinics/{slug}/availability", get(get_availability))
+        .with_state(repository)
+}
+
+pub fn router_with_clinics(
+    repository: Repository,
+    identity_repository: Arc<dyn IdentityRepository>,
+    auth: crate::auth::AuthConfig,
+    clinic_service: Arc<ClinicApplicationService>,
+) -> Router {
+    base_router(repository)
+        .route("/api/v1/me/memberships", get(list_my_memberships))
+        .route(
+            "/api/v1/management/clinics/{clinic_id}",
+            get(get_management_clinic),
+        )
+        .route(
+            "/api/v1/management/clinics/{clinic_id}/memberships",
+            get(list_management_memberships),
+        )
+        .route(
+            "/api/v1/management/clinics/{clinic_id}/memberships/{user_id}",
+            axum::routing::put(put_management_membership),
+        )
         .layer(axum::Extension(auth))
         .layer(axum::Extension(identity_repository))
-        .with_state(repository)
+        .layer(axum::Extension(clinic_service))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+struct MembershipResponse {
+    clinic_id: Uuid,
+    user_id: Uuid,
+    status: &'static str,
+    roles: Vec<&'static str>,
+}
+
+fn membership_response(membership: ClinicMembership) -> MembershipResponse {
+    MembershipResponse {
+        clinic_id: membership.clinic_id().as_uuid(),
+        user_id: membership.user_id().as_uuid(),
+        status: match membership.status() {
+            MembershipStatus::Active => "active",
+            MembershipStatus::Inactive => "inactive",
+        },
+        roles: membership
+            .roles()
+            .iter()
+            .map(|role| match role {
+                ClinicRole::Owner => "owner",
+                ClinicRole::Secretary => "secretary",
+                ClinicRole::Professional => "professional",
+            })
+            .collect(),
+    }
+}
+
+#[derive(Serialize)]
+struct ManagementClinicResponse {
+    id: Uuid,
+    name: String,
+    slug: String,
+    timezone: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MembershipMutationRequest {
+    status: String,
+    roles: Vec<String>,
+}
+
+fn parse_membership_request(
+    clinic_id: ClinicId,
+    user_id: UserId,
+    request: MembershipMutationRequest,
+) -> Result<ClinicMembership, ClinicApplicationError> {
+    let status = match request.status.as_str() {
+        "active" => MembershipStatus::Active,
+        "inactive" => MembershipStatus::Inactive,
+        _ => return Err(ClinicApplicationError::Validation("invalid status".into())),
+    };
+    let roles = request
+        .roles
+        .into_iter()
+        .map(|role| match role.as_str() {
+            "owner" => Ok(ClinicRole::Owner),
+            "secretary" => Ok(ClinicRole::Secretary),
+            "professional" => Ok(ClinicRole::Professional),
+            _ => Err(ClinicApplicationError::Validation("invalid role".into())),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    ClinicMembership::new(clinic_id, user_id, roles, status)
+        .map_err(|_| ClinicApplicationError::Validation("invalid membership".into()))
+}
+
+async fn list_my_memberships(
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<ClinicApplicationService>>,
+    identity: AuthenticatedIdentity,
+) -> Result<Json<Vec<MembershipResponse>>, crate::error::ClinicApiError> {
+    let user_id = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let memberships = service
+        .list_my_memberships(UserId::new(user_id))
+        .await
+        .map_err(ClinicApiError::Application)?;
+    Ok(Json(
+        memberships.into_iter().map(membership_response).collect(),
+    ))
+}
+
+async fn get_management_clinic(
+    path: Result<Path<Uuid>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<ClinicApplicationService>>,
+    identity: AuthenticatedIdentity,
+) -> Result<Json<ManagementClinicResponse>, crate::error::ClinicApiError> {
+    let user_id = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path(clinic_id) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    let clinic = service
+        .read_authorized_clinic(UserId::new(user_id), ClinicId::new(clinic_id))
+        .await
+        .map_err(ClinicApiError::Application)?;
+    Ok(Json(ManagementClinicResponse {
+        id: clinic.id().as_uuid(),
+        name: clinic.name().as_str().into(),
+        slug: clinic.slug().as_str().into(),
+        timezone: clinic.timezone().as_str().into(),
+    }))
+}
+
+async fn list_management_memberships(
+    path: Result<Path<Uuid>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<ClinicApplicationService>>,
+    identity: AuthenticatedIdentity,
+) -> Result<Json<Vec<MembershipResponse>>, crate::error::ClinicApiError> {
+    let user_id = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path(clinic_id) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    let memberships = service
+        .list_authorized_clinic_memberships(UserId::new(user_id), ClinicId::new(clinic_id))
+        .await
+        .map_err(ClinicApiError::Application)?;
+    Ok(Json(
+        memberships.into_iter().map(membership_response).collect(),
+    ))
+}
+
+async fn put_management_membership(
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<ClinicApplicationService>>,
+    identity: AuthenticatedIdentity,
+    payload: Result<Json<MembershipMutationRequest>, JsonRejection>,
+) -> Result<Json<MembershipResponse>, crate::error::ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path((clinic_id, user_id)) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    let Json(payload) = payload.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid request".into()))
+    })?;
+    let proposed =
+        parse_membership_request(ClinicId::new(clinic_id), UserId::new(user_id), payload)
+            .map_err(ClinicApiError::Application)?;
+    let result = service
+        .change_membership(UserId::new(actor), proposed)
+        .await
+        .map_err(ClinicApiError::Application)?;
+    Ok(Json(membership_response(result)))
 }
 
 async fn get_profile(
@@ -218,4 +400,18 @@ async fn resolve_user_id(
         })?
         .map(|user_id| user_id.as_uuid())
         .ok_or(ApiError(crate::domain::DomainError::Forbidden))
+}
+
+async fn resolve_clinic_user_id(
+    repository: &dyn IdentityRepository,
+    identity: &AuthenticatedIdentity,
+) -> Result<Uuid, ClinicApiError> {
+    resolve_user_id(repository, identity)
+        .await
+        .map_err(|error| match error.0 {
+            crate::domain::DomainError::Forbidden => {
+                ClinicApiError::Application(ClinicApplicationError::Forbidden)
+            }
+            _ => ClinicApiError::Internal,
+        })
 }

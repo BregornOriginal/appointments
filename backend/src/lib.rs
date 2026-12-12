@@ -1,6 +1,8 @@
 pub mod application;
 pub mod auth;
 pub mod clinic;
+pub mod clinic_application;
+pub mod clinic_authorization;
 pub mod clinic_persistence;
 pub mod config;
 pub mod domain;

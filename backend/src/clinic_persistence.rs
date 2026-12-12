@@ -10,6 +10,8 @@ use crate::{
         Clinic, ClinicId, ClinicMembership, ClinicName, ClinicPublicationStatus, ClinicRole,
         ClinicSlug, ClinicTimezone, MembershipStatus,
     },
+    clinic_application::{ClinicApplicationError, GuardedMembershipMutationPort},
+    clinic_authorization::{Permission, authorize_membership_change, authorize_permission},
     identity::UserId,
 };
 
@@ -105,6 +107,96 @@ impl PostgresClinicMembershipRepository {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
+}
+
+#[derive(Clone)]
+pub struct PostgresGuardedMembershipMutationAdapter {
+    pool: PgPool,
+}
+
+impl PostgresGuardedMembershipMutationAdapter {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+impl GuardedMembershipMutationPort for PostgresGuardedMembershipMutationAdapter {
+    fn change<'a>(
+        &'a self,
+        actor_user_id: UserId,
+        proposed: &'a ClinicMembership,
+    ) -> RepositoryApplicationFuture<'a> {
+        Box::pin(async move {
+            let mut tx = self.pool.begin().await.map_err(map_application_error)?;
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                .execute(&mut *tx)
+                .await
+                .map_err(map_application_error)?;
+            sqlx::query("SELECT id FROM clinics WHERE id = $1 FOR UPDATE")
+                .bind(proposed.clinic_id().as_uuid())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_application_error)?
+                .ok_or(ClinicApplicationError::NotFound)?;
+            let actor = read_memberships_in_transaction(
+                &mut tx,
+                Some(proposed.clinic_id().as_uuid()),
+                Some(actor_user_id.as_uuid()),
+            )
+            .await
+            .map_err(ClinicApplicationError::from)?
+            .into_iter()
+            .next();
+            authorize_permission(
+                actor_user_id,
+                proposed.clinic_id(),
+                actor.as_ref(),
+                Permission::ReadClinic,
+            )
+            .map_err(|_| ClinicApplicationError::NotFound)?;
+            authorize_permission(
+                actor_user_id,
+                proposed.clinic_id(),
+                actor.as_ref(),
+                Permission::ManageMemberships,
+            )
+            .map_err(|_| ClinicApplicationError::Forbidden)?;
+            let current = read_memberships_in_transaction(
+                &mut tx,
+                Some(proposed.clinic_id().as_uuid()),
+                Some(proposed.user_id().as_uuid()),
+            )
+            .await
+            .map_err(ClinicApplicationError::from)?
+            .into_iter()
+            .next();
+            authorize_membership_change(
+                actor_user_id,
+                proposed.clinic_id(),
+                actor.as_ref(),
+                current.as_ref(),
+                proposed,
+            )
+            .map_err(|_| ClinicApplicationError::Forbidden)?;
+            persist_membership_in_transaction(&mut tx, proposed)
+                .await
+                .map_err(ClinicApplicationError::from)?;
+            tx.commit().await.map_err(map_application_error)?;
+            Ok(proposed.clone())
+        })
+    }
+}
+
+type RepositoryApplicationFuture<'a> = std::pin::Pin<
+    Box<
+        dyn std::future::Future<Output = Result<ClinicMembership, ClinicApplicationError>>
+            + Send
+            + 'a,
+    >,
+>;
+
+fn map_application_error(source: sqlx::Error) -> ClinicApplicationError {
+    ClinicApplicationError::from(classify_sqlx_error(source))
 }
 
 fn clinic_from_row(row: &sqlx::postgres::PgRow) -> Result<Clinic, ClinicPersistenceError> {
@@ -230,11 +322,7 @@ fn status_value(value: &str) -> Result<MembershipStatus, ClinicPersistenceError>
     }
 }
 
-async fn read_memberships(
-    pool: &PgPool,
-    clinic_id: Option<Uuid>,
-    user_id: Option<Uuid>,
-) -> Result<Vec<ClinicMembership>, ClinicPersistenceError> {
+fn membership_query_text(clinic_id: Option<Uuid>, user_id: Option<Uuid>) -> String {
     let mut predicates = Vec::new();
     if clinic_id.is_some() {
         predicates.push("m.clinic_id = $1");
@@ -246,18 +334,15 @@ async fn read_memberships(
             "m.user_id = $1"
         });
     }
-    let query_text = format!(
+    format!(
         "SELECT m.clinic_id, m.user_id, m.status::text, r.role::text FROM clinic_memberships m LEFT JOIN clinic_membership_roles r USING (clinic_id,user_id) WHERE {} ORDER BY m.clinic_id, m.user_id, r.role::text",
         predicates.join(" AND ")
-    );
-    let mut query = sqlx::query(&query_text);
-    if let Some(clinic_id) = clinic_id {
-        query = query.bind(clinic_id);
-    }
-    if let Some(user_id) = user_id {
-        query = query.bind(user_id);
-    }
-    let rows = query.fetch_all(pool).await.map_err(classify_sqlx_error)?;
+    )
+}
+
+fn hydrate_memberships(
+    rows: Vec<sqlx::postgres::PgRow>,
+) -> Result<Vec<ClinicMembership>, ClinicPersistenceError> {
     let mut grouped: Vec<(Uuid, Uuid, MembershipStatus, Vec<ClinicRole>)> = Vec::new();
     for row in rows {
         let clinic_id: Uuid = row
@@ -278,8 +363,7 @@ async fn read_memberships(
             grouped.push((clinic_id, user_id, status, Vec::new()));
         }
         if let Some(role) = role {
-            let r = role_value(&role)?;
-            grouped.last_mut().unwrap().3.push(r);
+            grouped.last_mut().unwrap().3.push(role_value(&role)?);
         }
     }
     grouped
@@ -294,6 +378,74 @@ async fn read_memberships(
             .map_err(|e| ClinicPersistenceError::Integrity(e.to_string()))
         })
         .collect()
+}
+
+async fn read_memberships(
+    pool: &PgPool,
+    clinic_id: Option<Uuid>,
+    user_id: Option<Uuid>,
+) -> Result<Vec<ClinicMembership>, ClinicPersistenceError> {
+    let query_text = membership_query_text(clinic_id, user_id);
+    let mut query = sqlx::query(&query_text);
+    if let Some(clinic_id) = clinic_id {
+        query = query.bind(clinic_id);
+    }
+    if let Some(user_id) = user_id {
+        query = query.bind(user_id);
+    }
+    let rows = query.fetch_all(pool).await.map_err(classify_sqlx_error)?;
+    hydrate_memberships(rows)
+}
+
+async fn read_memberships_in_transaction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    clinic_id: Option<Uuid>,
+    user_id: Option<Uuid>,
+) -> Result<Vec<ClinicMembership>, ClinicPersistenceError> {
+    let query_text = membership_query_text(clinic_id, user_id);
+    let mut query = sqlx::query(&query_text);
+    if let Some(value) = clinic_id {
+        query = query.bind(value);
+    }
+    if let Some(value) = user_id {
+        query = query.bind(value);
+    }
+    let rows = query
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(classify_sqlx_error)?;
+    hydrate_memberships(rows)
+}
+
+async fn persist_membership_in_transaction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    membership: &ClinicMembership,
+) -> Result<(), ClinicPersistenceError> {
+    let owner_count: i64 = sqlx::query_scalar("SELECT count(*) FROM clinic_memberships m JOIN clinic_membership_roles r USING (clinic_id,user_id) WHERE m.clinic_id=$1 AND m.status='active' AND r.role='owner'").bind(membership.clinic_id().as_uuid()).fetch_one(&mut **tx).await.map_err(classify_sqlx_error)?;
+    let current_owner: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM clinic_memberships m JOIN clinic_membership_roles r USING (clinic_id,user_id) WHERE m.clinic_id=$1 AND m.user_id=$2 AND m.status='active' AND r.role='owner')").bind(membership.clinic_id().as_uuid()).bind(membership.user_id().as_uuid()).fetch_one(&mut **tx).await.map_err(classify_sqlx_error)?;
+    let proposed_owner = membership.status() == MembershipStatus::Active
+        && membership.roles().contains(&ClinicRole::Owner);
+    if owner_count == 1 && current_owner && !proposed_owner {
+        return Err(ClinicPersistenceError::LastActiveOwner);
+    }
+    if membership.status() == MembershipStatus::Active && membership.roles().is_empty() {
+        return Err(ClinicPersistenceError::Integrity(
+            "active membership without roles".into(),
+        ));
+    }
+    sqlx::query("INSERT INTO clinic_memberships (clinic_id,user_id,status) VALUES ($1,$2,$3::clinic_membership_status) ON CONFLICT (clinic_id,user_id) DO UPDATE SET status=EXCLUDED.status").bind(membership.clinic_id().as_uuid()).bind(membership.user_id().as_uuid()).bind(match membership.status() { MembershipStatus::Active => "active", MembershipStatus::Inactive => "inactive" }).execute(&mut **tx).await.map_err(classify_sqlx_error)?;
+    sqlx::query("DELETE FROM clinic_membership_roles WHERE clinic_id=$1 AND user_id=$2")
+        .bind(membership.clinic_id().as_uuid())
+        .bind(membership.user_id().as_uuid())
+        .execute(&mut **tx)
+        .await
+        .map_err(classify_sqlx_error)?;
+    if membership.status() == MembershipStatus::Active {
+        for role in membership.roles() {
+            sqlx::query("INSERT INTO clinic_membership_roles (clinic_id,user_id,role) VALUES ($1,$2,$3::clinic_membership_role)").bind(membership.clinic_id().as_uuid()).bind(membership.user_id().as_uuid()).bind(role_text(*role)).execute(&mut **tx).await.map_err(classify_sqlx_error)?;
+        }
+    }
+    Ok(())
 }
 
 impl ClinicMembershipRepository for PostgresClinicMembershipRepository {
@@ -334,36 +486,7 @@ impl ClinicMembershipRepository for PostgresClinicMembershipRepository {
                 .await
                 .map_err(classify_sqlx_error)?
                 .ok_or(ClinicPersistenceError::NotFound)?;
-            let owner_count: i64 = sqlx::query_scalar("SELECT count(*) FROM clinic_memberships m JOIN clinic_membership_roles r USING (clinic_id,user_id) WHERE m.clinic_id=$1 AND m.status='active' AND r.role='owner'").bind(membership.clinic_id().as_uuid()).fetch_one(&mut *tx).await.map_err(classify_sqlx_error)?;
-            let current_owner: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM clinic_memberships m JOIN clinic_membership_roles r USING (clinic_id,user_id) WHERE m.clinic_id=$1 AND m.user_id=$2 AND m.status='active' AND r.role='owner')")
-                .bind(membership.clinic_id().as_uuid())
-                .bind(membership.user_id().as_uuid())
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(classify_sqlx_error)?;
-            let proposed_owner = membership.status() == MembershipStatus::Active
-                && membership.roles().contains(&ClinicRole::Owner);
-            if owner_count == 1 && current_owner && !proposed_owner {
-                return Err(ClinicPersistenceError::LastActiveOwner);
-            }
-            if membership.status() == MembershipStatus::Active && membership.roles().is_empty() {
-                return Err(ClinicPersistenceError::Integrity(
-                    "active membership without roles".into(),
-                ));
-            }
-            sqlx::query("INSERT INTO clinic_memberships (clinic_id,user_id,status) VALUES ($1,$2,$3::clinic_membership_status) ON CONFLICT (clinic_id,user_id) DO UPDATE SET status=EXCLUDED.status")
-                .bind(membership.clinic_id().as_uuid()).bind(membership.user_id().as_uuid()).bind(match membership.status() { MembershipStatus::Active => "active", MembershipStatus::Inactive => "inactive" }).execute(&mut *tx).await.map_err(classify_sqlx_error)?;
-            sqlx::query("DELETE FROM clinic_membership_roles WHERE clinic_id=$1 AND user_id=$2")
-                .bind(membership.clinic_id().as_uuid())
-                .bind(membership.user_id().as_uuid())
-                .execute(&mut *tx)
-                .await
-                .map_err(classify_sqlx_error)?;
-            if membership.status() == MembershipStatus::Active {
-                for role in membership.roles() {
-                    sqlx::query("INSERT INTO clinic_membership_roles (clinic_id,user_id,role) VALUES ($1,$2,$3::clinic_membership_role)").bind(membership.clinic_id().as_uuid()).bind(membership.user_id().as_uuid()).bind(role_text(*role)).execute(&mut *tx).await.map_err(classify_sqlx_error)?;
-                }
-            }
+            persist_membership_in_transaction(&mut tx, membership).await?;
             tx.commit().await.map_err(classify_sqlx_error)
         })
     }

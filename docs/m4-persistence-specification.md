@@ -194,11 +194,13 @@ The migration suite has 8 passing tests, including actual SQLx fresh-database an
 
 Membership concurrency was verified with three production-repository integration tests using real PostgreSQL transactions: concurrent owner-role removals, concurrent owner deactivations, and independent clinic locking. PostgreSQL `pg_stat_activity` and recursive `pg_blocking_pids()` polling confirmed database-level wait chains. Each contention test produced exactly one success and one `LastActiveOwner` rejection, leaving exactly one active owner. Each focused test passed 5/5 repetitions, for 15 repeated executions.
 
-The local closure result is 148 Rust tests passed and 23 Vitest tests passed, for 171 total tests. Backend formatting, offline locked compilation, Clippy with `-D warnings`, and all-target/all-feature tests passed. Frontend formatting, ESLint, TypeScript/build, Vitest, and coverage passed. Frontend coverage was 71.91% statements, 56.86% branches, 75.53% functions, and 74.03% lines. The existing Rust coverage command was unavailable because `cargo-llvm-cov` is not installed; no tool was installed.
+The M4.3 local closure result is 236 backend tests passed and 23 Vitest tests passed. Backend formatting, offline locked compilation, Clippy with `-D warnings`, and all-target/all-feature tests passed. Frontend formatting, ESLint, TypeScript/build, and Vitest passed. Frontend coverage was previously recorded as 71.91% statements, 56.86% branches, 75.53% functions, and 74.03% lines. The existing Rust coverage command was unavailable because `cargo-llvm-cov` is not installed; no tool was installed.
 
 The following are non-blocking concurrency observations: final join timeout is not explicitly bounded in both owner-contention tests; database cleanup is not guaranteed following an assertion panic; and the short independent-clinic timeout may require adjustment if CI demonstrates scheduling instability. These observations do not waive or weaken the accepted invariants.
 
-This is a LOCAL QUALITY PASS only. GitHub Actions has not been run, so CI QUALITY PASS is not claimed.
+At final local acceptance, M4 is recorded as LOCAL QUALITY PASS. CI QUALITY PASS remains pending remote verification for the publication commit. BF-M4-025 remains deferred observability debt.
+
+M4.2.2 CI closure was subsequently verified for commit `453cdc45a47a11d7b5731a729d127b8e51f82324` in GitHub Actions run `48697114571`: 7/7 jobs passed, 171 tests passed, Rust coverage was 89.58% regions, 85.34% functions, and 90.52% lines. This recorded CI evidence supersedes the earlier local-only statement above; the M4.3.1 specification remains documentation-only.
 
 ## 9. Modified files and git status
 
