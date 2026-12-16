@@ -10,6 +10,6 @@ class CreateProfessionalServices < ActiveRecord::Migration[7.0]
     end
 
     add_index :professional_services, %i[professional_id service_id], unique: true,
-              name: "index_professional_services_uniqueness"
+                                                                      name: 'index_professional_services_uniqueness'
   end
 end

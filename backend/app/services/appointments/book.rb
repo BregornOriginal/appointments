@@ -2,7 +2,7 @@
 
 module Appointments
   class Book
-    EXCLUSION_VIOLATION_SQLSTATE = "23P01"
+    EXCLUSION_VIOLATION_SQLSTATE = '23P01'
 
     def self.call(...)
       new(...).call
@@ -17,20 +17,30 @@ module Appointments
     end
 
     def call
-      raise ActiveRecord::RecordNotFound, "Clinic not found" unless @clinic&.published?
+      raise ActiveRecord::RecordNotFound, 'Clinic not found' unless @clinic&.published?
 
-      professional = Professional.find_by(id: @professional_id)
-      service = Service.find_by(id: @service_id)
+      appointment = build_appointment
+      persist_appointment(appointment)
+    rescue ActiveRecord::StatementInvalid => e
+      raise unless exclusion_violation?(e)
 
-      appointment = Appointment.new(
+      raise_slot_unavailable!(appointment)
+    end
+
+    private
+
+    def build_appointment
+      Appointment.new(
         clinic: @clinic,
         patient: @patient,
-        professional: professional,
-        service: service,
+        professional: Professional.find_by(id: @professional_id),
+        service: Service.find_by(id: @service_id),
         starts_at: @starts_at,
-        status: "confirmed"
+        status: 'confirmed'
       )
+    end
 
+    def persist_appointment(appointment)
       if appointment.valid?
         appointment.save!
         appointment
@@ -39,13 +49,7 @@ module Appointments
       else
         raise ActiveRecord::RecordInvalid, appointment
       end
-    rescue ActiveRecord::StatementInvalid => e
-      raise unless exclusion_violation?(e)
-
-      raise_slot_unavailable!(appointment)
     end
-
-    private
 
     def parse_instant(value)
       return value.utc if value.respond_to?(:utc)

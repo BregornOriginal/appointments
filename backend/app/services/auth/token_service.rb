@@ -13,7 +13,7 @@ module Auth
       return nil if token.blank?
 
       payload = verifier.verified(token, purpose: PURPOSE)
-      user_id = payload.is_a?(Hash) ? (payload["user_id"] || payload[:user_id]) : nil
+      user_id = payload.is_a?(Hash) ? (payload['user_id'] || payload[:user_id]) : nil
       return nil unless user_id
 
       User.find_by(id: user_id)

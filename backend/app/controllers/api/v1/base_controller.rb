@@ -23,8 +23,8 @@ module Api
 
         render json: {
           error: {
-            code: "unauthorized",
-            message: "Authentication is required."
+            code: 'unauthorized',
+            message: 'Authentication is required.'
           }
         }, status: :unauthorized
       end
@@ -35,24 +35,24 @@ module Api
 
         render json: {
           error: {
-            code: "forbidden",
-            message: "Patient role is required."
+            code: 'forbidden',
+            message: 'Patient role is required.'
           }
         }, status: :forbidden
       end
 
       def extract_bearer_token
-        header = request.headers["Authorization"].to_s
-        return nil unless header.start_with?("Bearer ")
+        header = request.headers['Authorization'].to_s
+        return nil unless header.start_with?('Bearer ')
 
-        header.delete_prefix("Bearer ").strip
+        header.delete_prefix('Bearer ').strip
       end
 
       def render_not_found(_error)
         render json: {
           error: {
-            code: "not_found",
-            message: "Resource not found."
+            code: 'not_found',
+            message: 'Resource not found.'
           }
         }, status: :not_found
       end
@@ -60,7 +60,7 @@ module Api
       def render_bad_request(error)
         render json: {
           error: {
-            code: "bad_request",
+            code: 'bad_request',
             message: error.message
           }
         }, status: :bad_request
@@ -69,8 +69,8 @@ module Api
       def render_unprocessable_entity(error)
         render json: {
           error: {
-            code: "validation_error",
-            message: "Validation failed.",
+            code: 'validation_error',
+            message: 'Validation failed.',
             details: error.record.errors.messages
           }
         }, status: :unprocessable_entity

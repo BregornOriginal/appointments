@@ -8,6 +8,7 @@ module Api
         render json: { data: clinics.map { |c| ClinicSerializer.summary(c) } }, status: :ok
       end
 
+      # High-Level Goal: validar que solo se muestren las clínicas publicadas
       def show
         clinic = Clinic.published.find_by!(slug: params[:slug])
         render json: { data: ClinicSerializer.detail(clinic) }, status: :ok

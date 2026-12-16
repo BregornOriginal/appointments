@@ -2,11 +2,11 @@
 
 class Clinic < ApplicationRecord
   enum status: {
-    draft: "draft",
-    published: "published"
+    draft: 'draft',
+    published: 'published'
   }
 
-  belongs_to :admin_user, class_name: "User", inverse_of: :managed_clinic
+  belongs_to :admin_user, class_name: 'User', inverse_of: :managed_clinic
   has_many :professionals, dependent: :destroy
   has_many :services, dependent: :destroy
   has_many :appointments, dependent: :restrict_with_exception
@@ -28,6 +28,6 @@ class Clinic < ApplicationRecord
 
     TZInfo::Timezone.get(timezone)
   rescue TZInfo::InvalidTimezoneIdentifier
-    errors.add(:timezone, "is not a valid IANA timezone")
+    errors.add(:timezone, 'is not a valid IANA timezone')
   end
 end

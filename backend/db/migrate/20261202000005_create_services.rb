@@ -13,7 +13,7 @@ class CreateServices < ActiveRecord::Migration[7.0]
     end
 
     add_index :services, %i[clinic_id active]
-    add_check_constraint :services, "duration_minutes > 0", name: "services_duration_minutes_positive"
-    add_check_constraint :services, "price_cents >= 0", name: "services_price_cents_non_negative"
+    add_check_constraint :services, 'duration_minutes > 0', name: 'services_duration_minutes_positive'
+    add_check_constraint :services, 'price_cents >= 0', name: 'services_price_cents_non_negative'
   end
 end

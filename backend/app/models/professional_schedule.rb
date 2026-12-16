@@ -13,6 +13,6 @@ class ProfessionalSchedule < ApplicationRecord
     return unless start_time && end_time
     return if end_time > start_time
 
-    errors.add(:end_time, "must be after start_time")
+    errors.add(:end_time, 'must be after start_time')
   end
 end

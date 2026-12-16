@@ -13,6 +13,6 @@ class ProfessionalService < ApplicationRecord
     return unless professional && service
     return if professional.clinic_id == service.clinic_id
 
-    errors.add(:service, "must belong to the same clinic as the professional")
+    errors.add(:service, 'must belong to the same clinic as the professional')
   end
 end

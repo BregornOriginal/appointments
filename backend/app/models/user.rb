@@ -4,11 +4,11 @@ class User < ApplicationRecord
   has_secure_password
 
   enum role: {
-    patient: "patient",
-    clinic_admin: "clinic_admin"
+    patient: 'patient',
+    clinic_admin: 'clinic_admin'
   }
 
-  has_one :managed_clinic, class_name: "Clinic", foreign_key: :admin_user_id, dependent: :restrict_with_exception,
+  has_one :managed_clinic, class_name: 'Clinic', foreign_key: :admin_user_id, dependent: :restrict_with_exception,
                            inverse_of: :admin_user
   has_many :appointments, foreign_key: :patient_id, dependent: :restrict_with_exception, inverse_of: :patient
 
