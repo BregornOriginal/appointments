@@ -14,6 +14,24 @@ pub enum Permission {
     ListClinicMemberships,
     ManageMemberships,
     ManageRoles,
+    ReadProfessionals,
+    CreateProfessional,
+    UpdateProfessional,
+    DeactivateProfessional,
+    ReactivateProfessional,
+    ReadServices,
+    ReadOwnProfessionalServices,
+    CreateService,
+    UpdateService,
+    DeactivateService,
+    ReactivateService,
+    ReadProfessionalServiceAssociations,
+    ManageProfessionalServiceAssociations,
+    ReadClinicSchedules,
+    ReadOwnProfessionalSchedule,
+    ManageProfessionalSchedules,
+    ReadProfessionalAccountLinkage,
+    ManageProfessionalAccountLinkage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,12 +71,41 @@ fn role_grants(role: ClinicRole, permission: Permission) -> bool {
                 | Permission::ListClinicMemberships
                 | Permission::ManageMemberships
                 | Permission::ManageRoles
+                | Permission::ReadProfessionals
+                | Permission::CreateProfessional
+                | Permission::UpdateProfessional
+                | Permission::DeactivateProfessional
+                | Permission::ReactivateProfessional
+                | Permission::ReadServices
+                | Permission::ReadOwnProfessionalServices
+                | Permission::CreateService
+                | Permission::UpdateService
+                | Permission::DeactivateService
+                | Permission::ReactivateService
+                | Permission::ReadProfessionalServiceAssociations
+                | Permission::ManageProfessionalServiceAssociations
+                | Permission::ReadClinicSchedules
+                | Permission::ReadOwnProfessionalSchedule
+                | Permission::ManageProfessionalSchedules
+                | Permission::ReadProfessionalAccountLinkage
+                | Permission::ManageProfessionalAccountLinkage
         ),
         ClinicRole::Secretary => matches!(
             permission,
-            Permission::ReadClinic | Permission::ListClinicMemberships
+            Permission::ReadClinic
+                | Permission::ListClinicMemberships
+                | Permission::ReadProfessionals
+                | Permission::ReadServices
+                | Permission::ReadOwnProfessionalServices
+                | Permission::ReadProfessionalServiceAssociations
+                | Permission::ReadClinicSchedules
         ),
-        ClinicRole::Professional => matches!(permission, Permission::ReadClinic),
+        ClinicRole::Professional => matches!(
+            permission,
+            Permission::ReadClinic
+                | Permission::ReadOwnProfessionalServices
+                | Permission::ReadOwnProfessionalSchedule
+        ),
     }
 }
 
@@ -89,6 +136,37 @@ pub fn authorize_permission(
         clinic_id,
         permission,
     })
+}
+
+/// Authorizes a schedule read without deriving professional ownership from
+/// names, email addresses, or external identifiers. The caller must supply
+/// the independently resolved professional record linked to the actor.
+pub fn authorize_professional_schedule_read(
+    actor_user_id: UserId,
+    clinic_id: ClinicId,
+    actor_membership: Option<&ClinicMembership>,
+    requested_professional_id: crate::clinic::ProfessionalId,
+    linked_professional_id: Option<crate::clinic::ProfessionalId>,
+) -> Result<AuthorizationGrant, AuthorizationPolicyError> {
+    if let Ok(grant) = authorize_permission(
+        actor_user_id,
+        clinic_id,
+        actor_membership,
+        Permission::ReadClinicSchedules,
+    ) {
+        return Ok(grant);
+    }
+    let grant = authorize_permission(
+        actor_user_id,
+        clinic_id,
+        actor_membership,
+        Permission::ReadOwnProfessionalSchedule,
+    )?;
+    if linked_professional_id == Some(requested_professional_id) {
+        Ok(grant)
+    } else {
+        Err(AuthorizationPolicyError::Denied)
+    }
 }
 
 fn role_set_changed(current: Option<&ClinicMembership>, proposed: &ClinicMembership) -> bool {
@@ -231,6 +309,18 @@ mod tests {
             Permission::ListClinicMemberships,
             Permission::ManageMemberships,
             Permission::ManageRoles,
+            Permission::ReadProfessionals,
+            Permission::CreateProfessional,
+            Permission::UpdateProfessional,
+            Permission::DeactivateProfessional,
+            Permission::ReactivateProfessional,
+            Permission::ReadServices,
+            Permission::CreateService,
+            Permission::UpdateService,
+            Permission::DeactivateService,
+            Permission::ReactivateService,
+            Permission::ReadProfessionalServiceAssociations,
+            Permission::ManageProfessionalServiceAssociations,
         ] {
             assert_allowed(&owner(), permission);
         }
@@ -259,6 +349,273 @@ mod tests {
     #[test]
     fn professional_can_read_clinic() {
         assert_allowed(&professional(), Permission::ReadClinic);
+    }
+
+    #[test]
+    fn only_secretary_can_read_all_professionals() {
+        assert_allowed(&secretary(), Permission::ReadProfessionals);
+        assert_denied(&professional(), Permission::ReadProfessionals);
+    }
+
+    #[test]
+    fn professional_can_read_only_own_services() {
+        assert_allowed(&secretary(), Permission::ReadServices);
+        assert_allowed(
+            &secretary(),
+            Permission::ReadProfessionalServiceAssociations,
+        );
+        assert_allowed(&professional(), Permission::ReadOwnProfessionalServices);
+        assert_denied(&professional(), Permission::ReadServices);
+        assert_denied(
+            &professional(),
+            Permission::ReadProfessionalServiceAssociations,
+        );
+    }
+
+    #[test]
+    fn schedule_permissions_match_role_scope() {
+        assert_allowed(&owner(), Permission::ReadClinicSchedules);
+        assert_allowed(&owner(), Permission::ManageProfessionalSchedules);
+        assert_allowed(&secretary(), Permission::ReadClinicSchedules);
+        assert_denied(&secretary(), Permission::ManageProfessionalSchedules);
+        assert_allowed(&professional(), Permission::ReadOwnProfessionalSchedule);
+        assert_denied(&professional(), Permission::ReadClinicSchedules);
+        assert_denied(&professional(), Permission::ManageProfessionalSchedules);
+    }
+
+    #[test]
+    fn professional_account_linkage_is_owner_only_and_contextual() {
+        assert_allowed(&owner(), Permission::ReadProfessionalAccountLinkage);
+        assert_allowed(&owner(), Permission::ManageProfessionalAccountLinkage);
+        for membership in [secretary(), professional()] {
+            assert_denied(&membership, Permission::ReadProfessionalAccountLinkage);
+            assert_denied(&membership, Permission::ManageProfessionalAccountLinkage);
+        }
+        let union = membership(
+            clinic(1),
+            user(1),
+            vec![ClinicRole::Secretary, ClinicRole::Professional],
+            MembershipStatus::Active,
+        );
+        assert_denied(&union, Permission::ManageProfessionalAccountLinkage);
+        assert_denied(&union, Permission::ReadProfessionalAccountLinkage);
+        let inactive_owner = membership(clinic(1), user(1), vec![], MembershipStatus::Inactive);
+        assert_denied(
+            &inactive_owner,
+            Permission::ManageProfessionalAccountLinkage,
+        );
+        assert_denied(&inactive_owner, Permission::ReadProfessionalAccountLinkage);
+        let wrong_clinic = membership(
+            clinic(2),
+            user(1),
+            vec![ClinicRole::Owner],
+            MembershipStatus::Active,
+        );
+        assert!(
+            authorize_permission(
+                user(1),
+                clinic(1),
+                Some(&wrong_clinic),
+                Permission::ManageProfessionalAccountLinkage,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn professional_schedule_read_requires_explicit_professional_linkage() {
+        let requested = crate::clinic::ProfessionalId::new(Uuid::from_u128(8));
+        let linked = crate::clinic::ProfessionalId::new(Uuid::from_u128(8));
+        assert!(
+            authorize_professional_schedule_read(
+                user(1),
+                clinic(1),
+                Some(&professional()),
+                requested,
+                Some(linked),
+            )
+            .is_ok()
+        );
+        assert!(
+            authorize_professional_schedule_read(
+                user(1),
+                clinic(1),
+                Some(&professional()),
+                requested,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            authorize_professional_schedule_read(
+                user(1),
+                clinic(1),
+                Some(&professional()),
+                requested,
+                Some(crate::clinic::ProfessionalId::new(Uuid::from_u128(9))),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn schedule_read_authorization_covers_roles_membership_and_context_boundaries() {
+        let requested = crate::clinic::ProfessionalId::new(Uuid::from_u128(8));
+        let other = crate::clinic::ProfessionalId::new(Uuid::from_u128(9));
+        assert!(
+            authorize_professional_schedule_read(
+                user(1),
+                clinic(1),
+                Some(&owner()),
+                requested,
+                None,
+            )
+            .is_ok()
+        );
+        assert!(
+            authorize_professional_schedule_read(
+                user(1),
+                clinic(1),
+                Some(&secretary()),
+                requested,
+                None,
+            )
+            .is_ok()
+        );
+        assert!(
+            authorize_professional_schedule_read(
+                user(1),
+                clinic(1),
+                Some(&professional()),
+                requested,
+                Some(requested),
+            )
+            .is_ok()
+        );
+        assert!(
+            authorize_professional_schedule_read(
+                user(1),
+                clinic(1),
+                None,
+                requested,
+                Some(requested),
+            )
+            .is_err()
+        );
+        let inactive = membership(clinic(1), user(1), vec![], MembershipStatus::Inactive);
+        assert!(
+            authorize_professional_schedule_read(
+                user(1),
+                clinic(1),
+                Some(&inactive),
+                requested,
+                Some(requested),
+            )
+            .is_err()
+        );
+        assert!(
+            authorize_professional_schedule_read(
+                user(1),
+                clinic(1),
+                Some(&professional()),
+                other,
+                Some(requested),
+            )
+            .is_err()
+        );
+        assert!(
+            authorize_professional_schedule_read(
+                user(1),
+                clinic(9),
+                Some(&professional()),
+                requested,
+                Some(requested),
+            )
+            .is_err()
+        );
+        assert!(
+            authorize_professional_schedule_read(
+                user(9),
+                clinic(1),
+                Some(&professional()),
+                requested,
+                Some(requested),
+            )
+            .is_err()
+        );
+        let union = membership(
+            clinic(1),
+            user(1),
+            vec![ClinicRole::Professional, ClinicRole::Secretary],
+            MembershipStatus::Active,
+        );
+        assert!(
+            authorize_professional_schedule_read(user(1), clinic(1), Some(&union), other, None,)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn non_owners_cannot_manage_services_or_associations() {
+        for membership in [secretary(), professional()] {
+            for permission in [
+                Permission::CreateService,
+                Permission::UpdateService,
+                Permission::DeactivateService,
+                Permission::ReactivateService,
+                Permission::ManageProfessionalServiceAssociations,
+            ] {
+                assert_denied(&membership, permission);
+            }
+        }
+    }
+
+    #[test]
+    fn service_permissions_require_active_exact_context_and_union_roles() {
+        let permissions = [
+            Permission::ReadServices,
+            Permission::ReadOwnProfessionalServices,
+            Permission::CreateService,
+            Permission::UpdateService,
+            Permission::DeactivateService,
+            Permission::ReactivateService,
+            Permission::ReadProfessionalServiceAssociations,
+            Permission::ManageProfessionalServiceAssociations,
+        ];
+        for permission in permissions {
+            assert!(authorize_permission(user(1), clinic(1), None, permission).is_err());
+            let inactive = membership(clinic(1), user(1), vec![], MembershipStatus::Inactive);
+            assert!(authorize_permission(user(1), clinic(1), Some(&inactive), permission).is_err());
+            assert!(authorize_permission(user(2), clinic(1), Some(&owner()), permission).is_err());
+            assert!(authorize_permission(user(1), clinic(2), Some(&owner()), permission).is_err());
+        }
+        let combined = membership(
+            clinic(1),
+            user(1),
+            vec![ClinicRole::Secretary, ClinicRole::Professional],
+            MembershipStatus::Active,
+        );
+        assert!(allows(&combined, Permission::ReadServices));
+        assert!(allows(&combined, Permission::ReadOwnProfessionalServices));
+        assert!(allows(
+            &combined,
+            Permission::ReadProfessionalServiceAssociations
+        ));
+        assert!(!allows(&combined, Permission::CreateService));
+    }
+
+    #[test]
+    fn non_owners_cannot_mutate_professionals() {
+        for membership in [secretary(), professional()] {
+            for permission in [
+                Permission::CreateProfessional,
+                Permission::UpdateProfessional,
+                Permission::DeactivateProfessional,
+                Permission::ReactivateProfessional,
+            ] {
+                assert_denied(&membership, permission);
+            }
+        }
     }
 
     #[test]

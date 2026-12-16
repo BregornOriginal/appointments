@@ -1,0 +1,20 @@
+services:
+  keycloak:
+    environment:
+      KC_HOSTNAME: http://localhost:8183
+    volumes:
+      - ./infra/keycloak/realm-bookflow-m6-uat.json:/opt/keycloak/data/import/bookflow-local-realm.json:ro
+    ports: !override
+      - "127.0.0.1:8183:8080"
+  backend:
+    environment:
+      BOOKFLOW_AUTH_ISSUER: http://localhost:8183/realms/bookflow-local
+  frontend:
+    build:
+      args:
+        VITE_KEYCLOAK_URL: http://localhost:8183
+    ports: !override
+      - "127.0.0.1:8083:8080"
+volumes:
+  postgres_data:
+    name: bookflow_m6_uat_postgres_data

@@ -14,6 +14,8 @@ import {
 } from "../api/client";
 import type { PatientProfileInput } from "../types/profile";
 import { PlatformAdministration } from "../platform/PlatformAdministration";
+import { OperationalClinicProvider } from "../operational/OperationalClinicContext";
+import { OperationalWorkspace } from "../operational/OperationalWorkspace";
 
 const profileLabels = {
   first_name: "Nombre",
@@ -56,6 +58,11 @@ const provinces = [
 ];
 import type { Appointment, Availability, ClinicDetail, ClinicSummary } from "../types/appointments";
 
+type AppointmentState =
+  | { status: "idle" | "loading"; items: Appointment[]; error?: undefined }
+  | { status: "success"; items: Appointment[]; error?: undefined }
+  | { status: "error"; items: Appointment[]; error: string };
+
 export function App() {
   const auth = useAuth();
   const { status: authStatus, userId: authUserId, getToken } = auth;
@@ -66,7 +73,10 @@ export function App() {
   const [service, setService] = useState("");
   const [date, setDate] = useState(currentDate());
   const [availability, setAvailability] = useState<Availability>();
-  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [appointmentState, setAppointmentState] = useState<AppointmentState>({
+    status: "idle",
+    items: [],
+  });
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [selectedSlot, setSelectedSlot] = useState<Availability["slots"][number]>();
@@ -96,7 +106,7 @@ export function App() {
     const userChanged = previousUser.current !== auth.userId;
     if (auth.status !== "authenticated" || userChanged) {
       privateGeneration.current += 1;
-      setAppointments([]);
+      setAppointmentState({ status: "idle", items: [] });
       setProfile(undefined);
       setPersistedProfile(undefined);
       setProfileOpen(false);
@@ -149,6 +159,32 @@ export function App() {
       active = false;
     };
   }, [authStatus, authUserId, getToken]);
+  useEffect(() => {
+    if (authStatus !== "authenticated" || !authUserId) return;
+    const generation = privateGeneration.current;
+    void (getToken?.() ?? Promise.resolve(undefined))
+      .then((token) => {
+        if (token && generation === privateGeneration.current) void refreshAppointments();
+        else if (
+          !token &&
+          generation === privateGeneration.current &&
+          auth.status === "authenticated"
+        )
+          setAppointmentState({
+            status: "error",
+            items: [],
+            error: "No se pudo preparar la sesión para consultar tus turnos.",
+          });
+      })
+      .catch(() => {
+        if (generation === privateGeneration.current && auth.status === "authenticated")
+          setAppointmentState({
+            status: "error",
+            items: [],
+            error: "No se pudo preparar la sesión para consultar tus turnos.",
+          });
+      });
+  }, [authStatus, authUserId, getToken]); // eslint-disable-line react-hooks/exhaustive-deps
   async function submitProfile(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!profile) return;
@@ -266,6 +302,7 @@ export function App() {
     if (auth.status !== "authenticated") return;
     const generation = privateGeneration.current;
     const pending = ++privatePending.current;
+    setAppointmentState({ status: "loading", items: [] });
     setError("");
     setMessage("");
     try {
@@ -275,10 +312,14 @@ export function App() {
         pending === privatePending.current &&
         auth.status === "authenticated"
       )
-        setAppointments(result);
+        setAppointmentState({ status: "success", items: result });
     } catch (e) {
-      if (generation === privateGeneration.current && auth.status === "authenticated")
-        setError(errorText(e));
+      if (
+        generation === privateGeneration.current &&
+        pending === privatePending.current &&
+        auth.status === "authenticated"
+      )
+        setAppointmentState({ status: "error", items: [], error: errorText(e) });
     }
   }
   function selectSlot(slot: Availability["slots"][number]) {
@@ -341,281 +382,297 @@ export function App() {
   const selectedProfessional = clinic?.professionals?.find((item) => item.id === professional);
   const selectedService = clinic?.services?.find((item) => item.id === service);
   return (
-    <main className="app">
-      <h1>BookFlow</h1>
-      <PlatformAdministration ready={platformReady} onPublicationChanged={refreshPublicCatalog} />
-      <section className="app-section profile-section">
-        <h3>Mi perfil</h3>
-        {auth.status !== "authenticated" ? (
-          <p>Iniciá sesión para completar tu perfil.</p>
-        ) : (
-          <>
-            <button
-              type="button"
-              onClick={() => {
-                setProfile(persistedProfile);
-                setProfileOpen(true);
-                setProfileFieldErrors({});
-                setProfileError("");
-                setProfileMessage("");
-              }}
-            >
-              {persistedProfile ? "Editar perfil" : "Abrir perfil"}
-            </button>
-            {profileOpen &&
-              (profileLoading ? (
-                <p role="status">Cargando perfil…</p>
-              ) : profile ? (
-                <form onSubmit={submitProfile} className="profile-form">
-                  <fieldset>
-                    <legend>Datos personales</legend>
-                    {(
-                      [
-                        "first_name",
-                        "last_name",
-                        "document_type",
-                        "document_number",
-                        "birth_date",
-                      ] as const
-                    ).map((field) => (
-                      <ProfileField
-                        key={field}
-                        field={field}
-                        profile={profile}
-                        setProfile={setProfile}
-                        error={profileFieldErrors[field]}
-                      />
-                    ))}
-                  </fieldset>
-                  <fieldset>
-                    <legend>Datos de contacto</legend>
-                    {(["contact_email", "phone"] as const).map((field) => (
-                      <ProfileField
-                        key={field}
-                        field={field}
-                        profile={profile}
-                        setProfile={setProfile}
-                        error={profileFieldErrors[field]}
-                      />
-                    ))}
-                  </fieldset>
-                  <fieldset>
-                    <legend>Ubicación</legend>
-                    {(["province", "city"] as const).map((field) => (
-                      <ProfileField
-                        key={field}
-                        field={field}
-                        profile={profile}
-                        setProfile={setProfile}
-                        error={profileFieldErrors[field]}
-                      />
-                    ))}
-                  </fieldset>
-                  <button type="submit">Guardar perfil</button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfile(persistedProfile);
-                      setProfileFieldErrors({});
-                      setProfileError("");
-                      setProfileMessage("");
-                      setProfileOpen(false);
-                    }}
-                  >
-                    Cancelar
-                  </button>
-                  {profileMessage && <p role="status">{profileMessage}</p>}
-                  {profileError && <p role="alert">{profileError}</p>}
-                </form>
-              ) : profileError ? (
-                <p role="alert">{profileError}</p>
-              ) : null)}
-          </>
-        )}
-      </section>
-      <section className="app-section auth-section">
-        {auth.status === "initializing" && <p>Iniciando sesión…</p>}
-        {auth.status === "provisioning" && <p>Preparando tu cuenta…</p>}
-        {auth.status === "error" && (
-          <>
-            <p role="alert">{auth.error}</p>
-            <button onClick={() => void auth.retryProvision()}>Reintentar aprovisionamiento</button>
-          </>
-        )}
-        {auth.status === "anonymous" ? (
-          <>
-            <button onClick={() => void auth.login()}>Ingresar</button>
-            <button onClick={() => void auth.register()}>Registrarme</button>
-          </>
-        ) : (
-          <button onClick={() => void auth.logout()}>Cerrar sesión</button>
-        )}
-      </section>
-      <section className="app-section catalog-section">
-        <h2>Clínicas publicadas</h2>
-        {loading ? (
-          <p>Cargando…</p>
-        ) : clinics.length === 0 ? (
-          <p>No hay clínicas publicadas.</p>
-        ) : (
-          <select value={slug} onChange={(e) => chooseClinic(e.target.value)}>
-            <option value="">Seleccionar clínica</option>
-            {clinics.map((item) => (
-              <option key={item.id} value={item.slug}>
-                {item.name}
-              </option>
-            ))}
-          </select>
-        )}
-      </section>
-      {clinic && (
-        <section className="app-section clinic-section">
-          <h2>{clinic.summary.name}</h2>
-          <label>
-            Profesional
-            <select
-              value={professional}
-              onChange={(e) => {
-                setProfessional(e.target.value);
-                setService("");
-                availabilityRequest.current += 1;
-                setAvailability(undefined);
-                setError("");
-                setMessage("");
-              }}
-            >
-              <option value="">Seleccionar</option>
-              {clinic.professionals.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.display_name}
+    <OperationalClinicProvider>
+      <main className="app">
+        <h1>BookFlow</h1>
+        <PlatformAdministration ready={platformReady} onPublicationChanged={refreshPublicCatalog} />
+        <section className="app-section profile-section">
+          <h3>Mi perfil</h3>
+          {auth.status !== "authenticated" ? (
+            <p>Iniciá sesión para completar tu perfil.</p>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setProfile(persistedProfile);
+                  setProfileOpen(true);
+                  setProfileFieldErrors({});
+                  setProfileError("");
+                  setProfileMessage("");
+                }}
+              >
+                {persistedProfile ? "Editar perfil" : "Abrir perfil"}
+              </button>
+              {profileOpen &&
+                (profileLoading ? (
+                  <p role="status">Cargando perfil…</p>
+                ) : profile ? (
+                  <form onSubmit={submitProfile} className="profile-form">
+                    <fieldset>
+                      <legend>Datos personales</legend>
+                      {(
+                        [
+                          "first_name",
+                          "last_name",
+                          "document_type",
+                          "document_number",
+                          "birth_date",
+                        ] as const
+                      ).map((field) => (
+                        <ProfileField
+                          key={field}
+                          field={field}
+                          profile={profile}
+                          setProfile={setProfile}
+                          error={profileFieldErrors[field]}
+                        />
+                      ))}
+                    </fieldset>
+                    <fieldset>
+                      <legend>Datos de contacto</legend>
+                      {(["contact_email", "phone"] as const).map((field) => (
+                        <ProfileField
+                          key={field}
+                          field={field}
+                          profile={profile}
+                          setProfile={setProfile}
+                          error={profileFieldErrors[field]}
+                        />
+                      ))}
+                    </fieldset>
+                    <fieldset>
+                      <legend>Ubicación</legend>
+                      {(["province", "city"] as const).map((field) => (
+                        <ProfileField
+                          key={field}
+                          field={field}
+                          profile={profile}
+                          setProfile={setProfile}
+                          error={profileFieldErrors[field]}
+                        />
+                      ))}
+                    </fieldset>
+                    <button type="submit">Guardar perfil</button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfile(persistedProfile);
+                        setProfileFieldErrors({});
+                        setProfileError("");
+                        setProfileMessage("");
+                        setProfileOpen(false);
+                      }}
+                    >
+                      Cancelar
+                    </button>
+                    {profileMessage && <p role="status">{profileMessage}</p>}
+                    {profileError && <p role="alert">{profileError}</p>}
+                  </form>
+                ) : profileError ? (
+                  <p role="alert">{profileError}</p>
+                ) : null)}
+            </>
+          )}
+        </section>
+        <section className="app-section auth-section">
+          {auth.status === "initializing" && <p>Iniciando sesión…</p>}
+          {auth.status === "provisioning" && <p>Preparando tu cuenta…</p>}
+          {auth.status === "error" && (
+            <>
+              <p role="alert">{auth.error}</p>
+              <button onClick={() => void auth.retryProvision()}>
+                Reintentar aprovisionamiento
+              </button>
+            </>
+          )}
+          {auth.status === "anonymous" ? (
+            <>
+              <button onClick={() => void auth.login()}>Ingresar</button>
+              <button onClick={() => void auth.register()}>Registrarme</button>
+            </>
+          ) : (
+            <button onClick={() => void auth.logout()}>Cerrar sesión</button>
+          )}
+        </section>
+        <OperationalWorkspace onCatalogChanged={refreshPublicCatalog} />
+        <section className="app-section catalog-section">
+          <h2>Clínicas publicadas</h2>
+          {loading ? (
+            <p>Cargando…</p>
+          ) : clinics.length === 0 ? (
+            <p>No hay clínicas publicadas.</p>
+          ) : (
+            <select value={slug} onChange={(e) => chooseClinic(e.target.value)}>
+              <option value="">Seleccionar clínica</option>
+              {clinics.map((item) => (
+                <option key={item.id} value={item.slug}>
+                  {item.name}
                 </option>
               ))}
             </select>
-          </label>
-          <label>
-            Servicio
-            <select
-              value={service}
-              onChange={(e) => {
-                setService(e.target.value);
-                availabilityRequest.current += 1;
-                setAvailability(undefined);
-                setError("");
-                setMessage("");
-              }}
-            >
-              <option value="">Seleccionar</option>
-              {clinic.services
-                .filter(
-                  (item) =>
-                    !professional ||
-                    clinic.professionals
-                      .find((p) => p.id === professional)
-                      ?.service_ids.includes(item.id),
-                )
-                .map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-            </select>
-          </label>
-          <label>
-            Fecha ({timeZoneLabel(browserTimeZone())})
-            <input
-              type="date"
-              value={date}
-              min={currentDate()}
-              onChange={(e) => {
-                setDate(e.target.value);
-                availabilityRequest.current += 1;
-                setAvailability(undefined);
-                setError("");
-                setMessage("");
-              }}
-            />
-          </label>
-          <button onClick={refreshAvailability}>Consultar disponibilidad</button>
-          {availability && (
-            <div>
-              <h3>Horarios</h3>
-              {availability.slots.length === 0 ? (
-                <p>No hay horarios disponibles.</p>
-              ) : (
-                availability.slots.map((slot) => (
-                  <button key={slot.starts_at} onClick={() => selectSlot(slot)}>
-                    {formatTime(slot.starts_at, browserTimeZone())} — Reservar
-                  </button>
-                ))
-              )}
-            </div>
           )}
         </section>
-      )}
-      <section className="app-section appointments-section">
-        <h2>Mis turnos</h2>
-        <button onClick={refreshAppointments} disabled={auth.status !== "authenticated"}>
-          Actualizar turnos
-        </button>
-        {auth.status !== "authenticated" ? (
-          <p>Iniciá sesión para consultar tus turnos.</p>
-        ) : appointments.length === 0 ? (
-          <p>No hay turnos para mostrar.</p>
-        ) : (
-          <ul>
-            {appointments.map((item) => (
-              <li key={item.id}>
-                {formatDateTime(item.starts_at, browserTimeZone())} — {translateStatus(item.status)}{" "}
-                (Zona local: {browserTimeZone()})
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-      {message && <p role="status">{message}</p>}
-      {error && <p role="alert">{error}</p>}
-      {selectedSlot && clinic && selectedProfessional && selectedService && (
-        <div className="modal-backdrop" role="presentation">
-          <section
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="reservation-dialog-title"
-          >
-            <h2 id="reservation-dialog-title">Confirmar reserva</h2>
-            <dl>
-              <dt>Clínica</dt>
-              <dd>{clinic.summary.name}</dd>
-              <dt>Profesional</dt>
-              <dd>{selectedProfessional.display_name}</dd>
-              <dt>Servicio</dt>
-              <dd>{selectedService.name}</dd>
-              <dt>Fecha</dt>
-              <dd>{formatDate(selectedSlot.starts_at, browserTimeZone())}</dd>
-              <dt>Horario</dt>
-              <dd>
-                {formatTime(selectedSlot.starts_at, browserTimeZone())} —{" "}
-                {formatTime(selectedSlot.ends_at, browserTimeZone())}
-              </dd>
-              <dt>Duración</dt>
-              <dd>{availability?.duration_minutes} minutos</dd>
-              <dt>Zona horaria</dt>
-              <dd>
-                Zona local del navegador: {browserTimeZone()} (clínica: {clinic.summary.timezone})
-              </dd>
-            </dl>
-            <div className="modal-actions">
-              <button onClick={closeReservationDialog} disabled={reservationPending}>
-                Cancelar
-              </button>
-              <button onClick={() => void confirmReservation()} disabled={reservationPending}>
-                {reservationPending ? "Confirmando…" : "Confirmar reserva"}
-              </button>
-            </div>
+        {clinic && (
+          <section className="app-section clinic-section">
+            <h2>{clinic.summary.name}</h2>
+            <label>
+              Profesional
+              <select
+                value={professional}
+                onChange={(e) => {
+                  setProfessional(e.target.value);
+                  setService("");
+                  availabilityRequest.current += 1;
+                  setAvailability(undefined);
+                  setError("");
+                  setMessage("");
+                }}
+              >
+                <option value="">Seleccionar</option>
+                {clinic.professionals.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.display_name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Servicio
+              <select
+                value={service}
+                onChange={(e) => {
+                  setService(e.target.value);
+                  availabilityRequest.current += 1;
+                  setAvailability(undefined);
+                  setError("");
+                  setMessage("");
+                }}
+              >
+                <option value="">Seleccionar</option>
+                {clinic.services
+                  .filter(
+                    (item) =>
+                      !professional ||
+                      clinic.professionals
+                        .find((p) => p.id === professional)
+                        ?.service_ids.includes(item.id),
+                  )
+                  .map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <label>
+              Fecha ({timeZoneLabel(browserTimeZone())})
+              <input
+                type="date"
+                value={date}
+                min={currentDate()}
+                onChange={(e) => {
+                  setDate(e.target.value);
+                  availabilityRequest.current += 1;
+                  setAvailability(undefined);
+                  setError("");
+                  setMessage("");
+                }}
+              />
+            </label>
+            <button onClick={refreshAvailability}>Consultar disponibilidad</button>
+            {availability && (
+              <div>
+                <h3>Horarios</h3>
+                {availability.slots.length === 0 ? (
+                  <p>No hay horarios disponibles.</p>
+                ) : (
+                  availability.slots.map((slot) => (
+                    <button key={slot.starts_at} onClick={() => selectSlot(slot)}>
+                      {formatTime(slot.starts_at, browserTimeZone())} — Reservar
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
           </section>
-        </div>
-      )}
-    </main>
+        )}
+        <section className="app-section appointments-section">
+          <h2>Mis turnos</h2>
+          <button onClick={refreshAppointments} disabled={auth.status !== "authenticated"}>
+            Actualizar turnos
+          </button>
+          {auth.status !== "authenticated" ? (
+            <p>Iniciá sesión para consultar tus turnos.</p>
+          ) : appointmentState.status === "loading" ? (
+            <p role="status">Cargando turnos…</p>
+          ) : appointmentState.status === "error" ? (
+            <>
+              <p role="alert">{appointmentState.error}</p>
+              <button type="button" onClick={() => void refreshAppointments()}>
+                Reintentar turnos
+              </button>
+            </>
+          ) : appointmentState.status === "idle" ? (
+            <p role="status">Preparando la consulta de turnos…</p>
+          ) : appointmentState.items.length === 0 ? (
+            <p>No hay turnos para mostrar.</p>
+          ) : (
+            <ul>
+              {appointmentState.items.map((item) => (
+                <li key={item.id}>
+                  {formatDateTime(item.starts_at, browserTimeZone())} —{" "}
+                  {translateStatus(item.status)} (Zona local: {browserTimeZone()})
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+        {message && <p role="status">{message}</p>}
+        {error && <p role="alert">{error}</p>}
+        {selectedSlot && clinic && selectedProfessional && selectedService && (
+          <div className="modal-backdrop" role="presentation">
+            <section
+              className="modal"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="reservation-dialog-title"
+            >
+              <h2 id="reservation-dialog-title">Confirmar reserva</h2>
+              <dl>
+                <dt>Clínica</dt>
+                <dd>{clinic.summary.name}</dd>
+                <dt>Profesional</dt>
+                <dd>{selectedProfessional.display_name}</dd>
+                <dt>Servicio</dt>
+                <dd>{selectedService.name}</dd>
+                <dt>Fecha</dt>
+                <dd>{formatDate(selectedSlot.starts_at, browserTimeZone())}</dd>
+                <dt>Horario</dt>
+                <dd>
+                  {formatTime(selectedSlot.starts_at, browserTimeZone())} —{" "}
+                  {formatTime(selectedSlot.ends_at, browserTimeZone())}
+                </dd>
+                <dt>Duración</dt>
+                <dd>{availability?.duration_minutes} minutos</dd>
+                <dt>Zona horaria</dt>
+                <dd>
+                  Zona local del navegador: {browserTimeZone()} (clínica: {clinic.summary.timezone})
+                </dd>
+              </dl>
+              <div className="modal-actions">
+                <button onClick={closeReservationDialog} disabled={reservationPending}>
+                  Cancelar
+                </button>
+                <button onClick={() => void confirmReservation()} disabled={reservationPending}>
+                  {reservationPending ? "Confirmando…" : "Confirmar reserva"}
+                </button>
+              </div>
+            </section>
+          </div>
+        )}
+      </main>
+    </OperationalClinicProvider>
   );
 }
 

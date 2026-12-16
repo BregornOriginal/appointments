@@ -1,5 +1,6 @@
 use std::{future::Future, pin::Pin};
 
+use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
 use sqlx::{PgPool, Row, postgres::PgDatabaseError};
 use uuid::Uuid;
 
@@ -7,9 +8,10 @@ use crate::{
     application::AppointmentRepository,
     domain::{
         Appointment, AppointmentStatus, Availability, BookingRequest, ClinicDetail, ClinicSummary,
-        Clock, DomainError, ProfessionalSummary, ServiceSummary, Slot, SystemClock,
+        Clock, DomainError, ProfessionalSummary, ServiceSummary, Slot, SystemClock, booking_end,
     },
     profile::PatientProfile,
+    temporal,
 };
 
 pub struct PostgresAppointmentRepository {
@@ -125,8 +127,16 @@ impl AppointmentRepository for PostgresAppointmentRepository {
         Box::pin(async move {
             let date_value = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
                 .map_err(|_| DomainError::InvalidRequest)?;
-            let clinic = sqlx::query_as::<_, (Uuid,String,i32,String)>("SELECT id, timezone, EXTRACT(DOW FROM $2::date)::int, timezone FROM clinics WHERE slug = $1 AND publication_status = 'published'").bind(slug).bind(date).fetch_optional(&self.pool).await.map_err(|_| DomainError::Internal)?.ok_or(DomainError::NotFound)?;
-            let (clinic_id, timezone, dow, _) = clinic;
+            let (clinic_id, timezone) = sqlx::query_as::<_, (Uuid, String)>(
+                "SELECT id, timezone FROM clinics WHERE slug = $1 AND publication_status = 'published'",
+            )
+            .bind(slug)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|_| DomainError::Internal)?
+            .ok_or(DomainError::NotFound)?;
+            let dow = date_value.weekday().num_days_from_sunday() as i16;
+            temporal::validate_timezone(&timezone).map_err(|_| DomainError::Internal)?;
             let service = sqlx::query_as::<_, (String,i32,i32)>("SELECT name, duration_minutes, price_cents FROM services WHERE id=$1 AND clinic_id=$2 AND active").bind(service_id).bind(clinic_id).fetch_optional(&self.pool).await.map_err(|_| DomainError::Internal)?.ok_or(DomainError::NotFound)?;
             let professional_exists = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM professionals WHERE id=$1 AND clinic_id=$2 AND active)").bind(professional_id).bind(clinic_id).fetch_one(&self.pool).await.map_err(|_| DomainError::Internal)?;
             if !professional_exists {
@@ -136,25 +146,24 @@ impl AppointmentRepository for PostgresAppointmentRepository {
             if !offered {
                 return Err(DomainError::InvalidProfessionalService);
             }
-            let windows = sqlx::query_as::<_, (chrono::DateTime<chrono::Utc>,chrono::DateTime<chrono::Utc>)>("SELECT (($2::date + start_time) AT TIME ZONE $3), (($2::date + end_time) AT TIME ZONE $3) FROM professional_schedules WHERE professional_id=$1 AND day_of_week=$4 ORDER BY start_time").bind(professional_id).bind(date).bind(&timezone).bind(dow).fetch_all(&self.pool).await.map_err(|_| DomainError::Internal)?;
-            let occupied = sqlx::query_as::<_, (chrono::DateTime<chrono::Utc>,chrono::DateTime<chrono::Utc>)>("SELECT starts_at, ends_at FROM appointments WHERE professional_id=$1 AND status IN ('confirmed','completed') AND starts_at < (($2::date + interval '1 day') AT TIME ZONE $3) AND ends_at > (($2::date) AT TIME ZONE $3)").bind(professional_id).bind(date).bind(&timezone).fetch_all(&self.pool).await.map_err(|_| DomainError::Internal)?;
-            let mut merged: Vec<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> =
-                Vec::new();
-            for (start, end) in windows {
-                if let Some(last) = merged.last_mut() {
-                    if start <= last.1 {
-                        if end > last.1 {
-                            last.1 = end;
-                        }
-                        continue;
-                    }
-                }
-                merged.push((start, end));
-            }
+            let schedule_rows = sqlx::query_as::<_, (String, String)>(
+                "SELECT start_time::text, end_time::text FROM professional_schedules WHERE professional_id=$1 AND day_of_week=$2 ORDER BY start_time, end_time",
+            )
+            .bind(professional_id)
+            .bind(dow)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|_| DomainError::Internal)?;
+            let windows = eligible_schedule_occurrences(date_value, &timezone, schedule_rows)?;
+            let occupied = sqlx::query_as::<_, (chrono::DateTime<chrono::Utc>,chrono::DateTime<chrono::Utc>)>("SELECT starts_at, ends_at FROM appointments WHERE professional_id=$1 AND status IN ('confirmed','completed')")
+                .bind(professional_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|_| DomainError::Internal)?;
             let duration = chrono::Duration::minutes(i64::from(service.1));
             let mut slots = Vec::new();
             let now = self.clock.now();
-            for (start, end) in merged {
+            for (start, end) in windows {
                 let mut cursor = start;
                 while cursor + duration <= end {
                     let slot_end = cursor + duration;
@@ -167,7 +176,6 @@ impl AppointmentRepository for PostgresAppointmentRepository {
                     cursor = slot_end;
                 }
             }
-            let _ = date_value;
             Ok(Availability {
                 clinic_id,
                 timezone,
@@ -228,11 +236,6 @@ impl AppointmentRepository for PostgresAppointmentRepository {
                 return Ok(None);
             }
             let duration: i32 = service.get("duration_minutes");
-            let in_schedule = sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM professional_schedules ps JOIN clinics c ON c.id = $1 WHERE ps.professional_id = $2 AND (($3 AT TIME ZONE c.timezone)::date = (($3 + ($4 || ' minutes')::interval) AT TIME ZONE c.timezone)::date) AND ps.day_of_week = EXTRACT(DOW FROM ($3 AT TIME ZONE c.timezone))::int AND ps.start_time <= ($3 AT TIME ZONE c.timezone)::time AND ps.end_time >= (($3 + ($4 || ' minutes')::interval) AT TIME ZONE c.timezone)::time)")
-                .bind(request.clinic_id).bind(request.professional_id).bind(request.starts_at).bind(duration).fetch_one(&self.pool).await.map_err(|_| DomainError::Internal)?;
-            if !in_schedule {
-                return Err(DomainError::OutsideSchedule);
-            }
             Ok(Some(duration))
         })
     }
@@ -258,8 +261,8 @@ impl AppointmentRepository for PostgresAppointmentRepository {
                     .execute(&mut *tx)
                     .await
                     .map_err(|_| DomainError::Internal)?;
-                let published: bool = sqlx::query_scalar(
-                    "SELECT publication_status = 'published' FROM clinics WHERE id=$1 FOR UPDATE",
+                let (published, timezone): (bool, String) = sqlx::query_as(
+                    "SELECT publication_status = 'published', timezone FROM clinics WHERE id=$1 FOR UPDATE",
                 )
                 .bind(appointment.clinic_id)
                 .fetch_optional(&mut *tx)
@@ -268,6 +271,61 @@ impl AppointmentRepository for PostgresAppointmentRepository {
                 .ok_or(DomainError::NotFound)?;
                 if !published {
                     return Err(DomainError::NotFound);
+                }
+                let professional_active: Option<bool> = sqlx::query_scalar(
+                    "SELECT active FROM professionals WHERE id=$1 AND clinic_id=$2",
+                )
+                .bind(appointment.professional_id)
+                .bind(appointment.clinic_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|_| DomainError::Internal)?;
+                if professional_active != Some(true) {
+                    return Err(DomainError::NotFound);
+                }
+                let service = sqlx::query("SELECT clinic_id, duration_minutes, active FROM services WHERE id=$1 AND clinic_id=$2")
+                    .bind(appointment.service_id)
+                    .bind(appointment.clinic_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|_| DomainError::Internal)?
+                    .ok_or(DomainError::NotFound)?;
+                if !service.get::<bool, _>("active") {
+                    return Err(DomainError::NotFound);
+                }
+                let offered = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM professional_services WHERE professional_id=$1 AND service_id=$2 AND clinic_id=$3)")
+                    .bind(appointment.professional_id)
+                    .bind(appointment.service_id)
+                    .bind(appointment.clinic_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|_| DomainError::Internal)?;
+                if !offered {
+                    return Err(DomainError::InvalidProfessionalService);
+                }
+                let current_duration: i32 = service.get("duration_minutes");
+                let current_end = booking_end(appointment.starts_at, current_duration)?;
+                if current_end != appointment.ends_at {
+                    return Err(DomainError::InvalidProfessionalService);
+                }
+                let local_date = temporal::local_date_for_instant(appointment.starts_at, &timezone)
+                    .map_err(|_| DomainError::Internal)?;
+                let dow = local_date.weekday().num_days_from_sunday() as i16;
+                let schedule_rows = sqlx::query_as::<_, (String, String)>(
+                    "SELECT start_time::text, end_time::text FROM professional_schedules WHERE professional_id=$1 AND day_of_week=$2 ORDER BY start_time, end_time",
+                )
+                .bind(appointment.professional_id)
+                .bind(dow)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(|_| DomainError::Internal)?;
+                let covered = eligible_schedule_occurrences(local_date, &timezone, schedule_rows)?
+                    .into_iter()
+                    .any(|(start, end)| {
+                        start <= appointment.starts_at && end >= appointment.ends_at
+                    });
+                if !covered {
+                    return Err(DomainError::OutsideSchedule);
                 }
                 let result = sqlx::query(
                     "INSERT INTO appointments \
@@ -341,6 +399,7 @@ impl crate::application::PatientProfileRepository for PostgresAppointmentReposit
 
 const MAX_INSERT_ATTEMPTS: usize = 3;
 const INSERT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+type UtcInterval = (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>);
 
 #[derive(Debug, Clone, Copy)]
 enum InsertFailure {
@@ -358,6 +417,36 @@ fn classify_insert_error(error: &sqlx::Error) -> InsertFailure {
         Some(error) if error.code() == "40P01" => InsertFailure::Deadlock,
         _ => InsertFailure::Other,
     }
+}
+
+fn eligible_schedule_occurrences(
+    date: NaiveDate,
+    timezone: &str,
+    rows: Vec<(String, String)>,
+) -> Result<Vec<UtcInterval>, DomainError> {
+    let mut occurrences = Vec::with_capacity(rows.len());
+    for (start_text, end_text) in rows {
+        let start = parse_schedule_time(&start_text)?;
+        let end = parse_schedule_time(&end_text)?;
+        match temporal::resolve_schedule_occurrence(date, start, end, timezone) {
+            Ok(Some(occurrence)) => occurrences.push((occurrence.starts_at, occurrence.ends_at)),
+            Ok(None) | Err(temporal::TemporalEligibilityError::InvalidLocalValue) => {}
+            Err(_) => return Err(DomainError::Internal),
+        }
+    }
+    Ok(occurrences)
+}
+
+fn parse_schedule_time(value: &str) -> Result<NaiveTime, DomainError> {
+    if value.starts_with("24:") {
+        return Err(DomainError::Internal);
+    }
+    let parsed =
+        NaiveTime::parse_from_str(value, "%H:%M:%S%.f").map_err(|_| DomainError::Internal)?;
+    if parsed.nanosecond() % 1_000 != 0 {
+        return Err(DomainError::Internal);
+    }
+    Ok(parsed)
 }
 
 #[allow(dead_code)]

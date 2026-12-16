@@ -16,6 +16,107 @@ impl ClinicId {
     }
 }
 
+#[cfg(test)]
+mod professional_tests {
+    use super::*;
+
+    fn clinic_id() -> ClinicId {
+        ClinicId::new(Uuid::from_u128(10))
+    }
+    fn professional_id() -> ProfessionalId {
+        ProfessionalId::new(Uuid::from_u128(11))
+    }
+
+    #[test]
+    fn professional_name_validates_and_normalizes_without_restricting_unicode() {
+        let name = ProfessionalName::try_from("  Dra.   Álvarez  ").unwrap();
+        assert_eq!(name.as_str(), "Dra.   Álvarez");
+        assert_eq!(
+            ProfessionalName::try_from("   "),
+            Err(ProfessionalValueError::EmptyName)
+        );
+        assert_eq!(
+            ProfessionalName::try_from(""),
+            Err(ProfessionalValueError::EmptyName)
+        );
+    }
+
+    #[test]
+    fn professional_lifecycle_preserves_identity_and_tenant() {
+        let (mut professional, created) = Professional::new(
+            professional_id(),
+            clinic_id(),
+            ProfessionalName::try_from("Dr. Lee").unwrap(),
+        );
+        assert_eq!(created, ProfessionalTransition::Created);
+        assert!(professional.is_active());
+        assert_eq!(
+            professional.rename(ProfessionalName::try_from(" Dr. Lee ").unwrap()),
+            ProfessionalTransition::NoOp
+        );
+        assert_eq!(professional.name().as_str(), "Dr. Lee");
+        assert_eq!(
+            professional.rename(ProfessionalName::try_from("Dr. Li").unwrap()),
+            ProfessionalTransition::Renamed
+        );
+        assert_eq!(professional.name().as_str(), "Dr. Li");
+        assert_eq!(
+            professional.deactivate(),
+            ProfessionalTransition::Deactivated
+        );
+        assert!(!professional.is_active());
+        assert_eq!(professional.deactivate(), ProfessionalTransition::NoOp);
+        assert!(!professional.is_active());
+        assert_eq!(
+            professional.reactivate(),
+            ProfessionalTransition::Reactivated
+        );
+        assert!(professional.is_active());
+        assert_eq!(professional.reactivate(), ProfessionalTransition::NoOp);
+        assert!(professional.is_active());
+        assert_eq!(professional.id(), professional_id());
+        assert_eq!(professional.clinic_id(), clinic_id());
+    }
+
+    #[test]
+    fn inactive_professional_can_be_rehydrated() {
+        let professional = Professional::rehydrate(
+            professional_id(),
+            clinic_id(),
+            ProfessionalName::try_from("Dr. Lee").unwrap(),
+            false,
+        );
+        assert!(!professional.is_active());
+        assert_eq!(professional.name().as_str(), "Dr. Lee");
+        assert_eq!(professional.id(), professional_id());
+        assert_eq!(professional.clinic_id(), clinic_id());
+    }
+
+    #[test]
+    fn active_professional_can_be_rehydrated() {
+        let professional = Professional::rehydrate(
+            professional_id(),
+            clinic_id(),
+            ProfessionalName::try_from("Dr. Lee").unwrap(),
+            true,
+        );
+        assert!(professional.is_active());
+    }
+
+    #[test]
+    fn invalid_name_does_not_change_existing_aggregate() {
+        let (professional, _) = Professional::new(
+            professional_id(),
+            clinic_id(),
+            ProfessionalName::try_from("Dr. Lee").unwrap(),
+        );
+        let original = professional.clone();
+        let invalid = ProfessionalName::try_from("  ");
+        assert_eq!(invalid, Err(ProfessionalValueError::EmptyName));
+        assert_eq!(professional, original);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClinicName(String);
 
@@ -253,6 +354,450 @@ impl fmt::Display for MembershipError {
     }
 }
 impl std::error::Error for MembershipError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProfessionalId(Uuid);
+
+impl ProfessionalId {
+    pub const fn new(value: Uuid) -> Self {
+        Self(value)
+    }
+
+    pub const fn as_uuid(self) -> Uuid {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfessionalName(String);
+
+impl ProfessionalName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn from_persisted(value: &str) -> Result<Self, ProfessionalValueError> {
+        if value.trim().is_empty() {
+            return Err(ProfessionalValueError::EmptyName);
+        }
+        if value.trim() != value {
+            return Err(ProfessionalValueError::NonCanonicalName);
+        }
+        Ok(Self(value.to_owned()))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfessionalValueError {
+    EmptyName,
+    NonCanonicalName,
+}
+
+impl fmt::Display for ProfessionalValueError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid professional name: {self:?}")
+    }
+}
+
+impl std::error::Error for ProfessionalValueError {}
+
+impl TryFrom<&str> for ProfessionalName {
+    type Error = ProfessionalValueError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        let normalized = value.trim();
+        if normalized.is_empty() {
+            return Err(ProfessionalValueError::EmptyName);
+        }
+        Ok(Self(normalized.to_owned()))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfessionalTransition {
+    Created,
+    Renamed,
+    Deactivated,
+    Reactivated,
+    NoOp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Professional {
+    id: ProfessionalId,
+    clinic_id: ClinicId,
+    name: ProfessionalName,
+    active: bool,
+}
+
+impl Professional {
+    pub fn new(
+        id: ProfessionalId,
+        clinic_id: ClinicId,
+        name: ProfessionalName,
+    ) -> (Self, ProfessionalTransition) {
+        (
+            Self {
+                id,
+                clinic_id,
+                name,
+                active: true,
+            },
+            ProfessionalTransition::Created,
+        )
+    }
+
+    pub fn rehydrate(
+        id: ProfessionalId,
+        clinic_id: ClinicId,
+        name: ProfessionalName,
+        active: bool,
+    ) -> Self {
+        Self {
+            id,
+            clinic_id,
+            name,
+            active,
+        }
+    }
+
+    pub fn id(&self) -> ProfessionalId {
+        self.id
+    }
+    pub fn clinic_id(&self) -> ClinicId {
+        self.clinic_id
+    }
+    pub fn name(&self) -> &ProfessionalName {
+        &self.name
+    }
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    pub fn rename(&mut self, name: ProfessionalName) -> ProfessionalTransition {
+        if self.name == name {
+            ProfessionalTransition::NoOp
+        } else {
+            self.name = name;
+            ProfessionalTransition::Renamed
+        }
+    }
+
+    pub fn deactivate(&mut self) -> ProfessionalTransition {
+        if !self.active {
+            ProfessionalTransition::NoOp
+        } else {
+            self.active = false;
+            ProfessionalTransition::Deactivated
+        }
+    }
+
+    pub fn reactivate(&mut self) -> ProfessionalTransition {
+        if self.active {
+            ProfessionalTransition::NoOp
+        } else {
+            self.active = true;
+            ProfessionalTransition::Reactivated
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ServiceId(Uuid);
+
+impl ServiceId {
+    pub const fn new(value: Uuid) -> Self {
+        Self(value)
+    }
+
+    pub const fn as_uuid(self) -> Uuid {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceName(String);
+
+impl ServiceName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn from_persisted(value: &str) -> Result<Self, ServiceValueError> {
+        if value.trim().is_empty() {
+            return Err(ServiceValueError::EmptyName);
+        }
+        if value.trim() != value {
+            return Err(ServiceValueError::NonCanonicalName);
+        }
+        Ok(Self(value.to_owned()))
+    }
+}
+
+impl TryFrom<&str> for ServiceName {
+    type Error = ServiceValueError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        let normalized = value.trim();
+        if normalized.is_empty() {
+            return Err(ServiceValueError::EmptyName);
+        }
+        Ok(Self(normalized.to_owned()))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceValueError {
+    EmptyName,
+    NonCanonicalName,
+    InvalidDuration,
+    InvalidPrice,
+}
+
+impl fmt::Display for ServiceValueError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid service value: {self:?}")
+    }
+}
+
+impl std::error::Error for ServiceValueError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceTransition {
+    Created,
+    Updated,
+    Deactivated,
+    Reactivated,
+    NoOp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Service {
+    id: ServiceId,
+    clinic_id: ClinicId,
+    name: ServiceName,
+    duration_minutes: i32,
+    price_cents: i32,
+    active: bool,
+}
+
+impl Service {
+    pub fn new(
+        id: ServiceId,
+        clinic_id: ClinicId,
+        name: ServiceName,
+        duration_minutes: i32,
+        price_cents: i32,
+    ) -> Result<(Self, ServiceTransition), ServiceValueError> {
+        Self::validate_numbers(duration_minutes, price_cents)?;
+        Ok((
+            Self {
+                id,
+                clinic_id,
+                name,
+                duration_minutes,
+                price_cents,
+                active: true,
+            },
+            ServiceTransition::Created,
+        ))
+    }
+
+    pub fn rehydrate(
+        id: ServiceId,
+        clinic_id: ClinicId,
+        name: ServiceName,
+        duration_minutes: i32,
+        price_cents: i32,
+        active: bool,
+    ) -> Result<Self, ServiceValueError> {
+        Self::validate_numbers(duration_minutes, price_cents)?;
+        Ok(Self {
+            id,
+            clinic_id,
+            name,
+            duration_minutes,
+            price_cents,
+            active,
+        })
+    }
+
+    fn validate_numbers(duration_minutes: i32, price_cents: i32) -> Result<(), ServiceValueError> {
+        if duration_minutes <= 0 {
+            return Err(ServiceValueError::InvalidDuration);
+        }
+        if price_cents < 0 {
+            return Err(ServiceValueError::InvalidPrice);
+        }
+        Ok(())
+    }
+
+    pub fn id(&self) -> ServiceId {
+        self.id
+    }
+    pub fn clinic_id(&self) -> ClinicId {
+        self.clinic_id
+    }
+    pub fn name(&self) -> &ServiceName {
+        &self.name
+    }
+    pub fn duration_minutes(&self) -> i32 {
+        self.duration_minutes
+    }
+    pub fn price_cents(&self) -> i32 {
+        self.price_cents
+    }
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    pub fn update_details(
+        &mut self,
+        name: ServiceName,
+        duration_minutes: i32,
+        price_cents: i32,
+    ) -> Result<ServiceTransition, ServiceValueError> {
+        Self::validate_numbers(duration_minutes, price_cents)?;
+        if self.name == name
+            && self.duration_minutes == duration_minutes
+            && self.price_cents == price_cents
+        {
+            return Ok(ServiceTransition::NoOp);
+        }
+        self.name = name;
+        self.duration_minutes = duration_minutes;
+        self.price_cents = price_cents;
+        Ok(ServiceTransition::Updated)
+    }
+
+    pub fn deactivate(&mut self) -> ServiceTransition {
+        if !self.active {
+            ServiceTransition::NoOp
+        } else {
+            self.active = false;
+            ServiceTransition::Deactivated
+        }
+    }
+
+    pub fn reactivate(&mut self) -> ServiceTransition {
+        if self.active {
+            ServiceTransition::NoOp
+        } else {
+            self.active = true;
+            ServiceTransition::Reactivated
+        }
+    }
+}
+
+#[cfg(test)]
+mod service_tests {
+    use super::*;
+
+    fn clinic_id() -> ClinicId {
+        ClinicId::new(Uuid::from_u128(20))
+    }
+    fn service_id() -> ServiceId {
+        ServiceId::new(Uuid::from_u128(21))
+    }
+    fn name(value: &str) -> ServiceName {
+        ServiceName::try_from(value).unwrap()
+    }
+
+    #[test]
+    fn service_validates_business_attributes_and_normalizes_name() {
+        let (service, transition) = Service::new(
+            service_id(),
+            clinic_id(),
+            name("  Consultation  "),
+            30,
+            12500,
+        )
+        .unwrap();
+        assert_eq!(transition, ServiceTransition::Created);
+        assert_eq!(service.name().as_str(), "Consultation");
+        assert_eq!(service.duration_minutes(), 30);
+        assert_eq!(service.price_cents(), 12500);
+        assert_eq!(
+            ServiceName::from_persisted("Á  Service"),
+            Ok(name("Á  Service"))
+        );
+        assert_eq!(
+            ServiceName::from_persisted(" Service"),
+            Err(ServiceValueError::NonCanonicalName)
+        );
+        assert_eq!(
+            ServiceName::from_persisted("   "),
+            Err(ServiceValueError::EmptyName)
+        );
+        assert_eq!(
+            ServiceName::try_from("  "),
+            Err(ServiceValueError::EmptyName)
+        );
+        assert_eq!(
+            Service::new(service_id(), clinic_id(), name("Service"), 0, 1),
+            Err(ServiceValueError::InvalidDuration)
+        );
+        assert_eq!(
+            Service::new(service_id(), clinic_id(), name("Service"), 1, -1),
+            Err(ServiceValueError::InvalidPrice)
+        );
+    }
+
+    #[test]
+    fn service_preserves_identity_tenant_and_lifecycle_state() {
+        let (mut service, _) =
+            Service::new(service_id(), clinic_id(), name("Consultation"), 30, 12500).unwrap();
+        assert_eq!(service.id(), service_id());
+        assert_eq!(service.clinic_id(), clinic_id());
+        assert!(service.is_active());
+        assert_eq!(
+            service
+                .update_details(name("Consultation"), 30, 12500)
+                .unwrap(),
+            ServiceTransition::NoOp
+        );
+        assert_eq!(
+            service.update_details(name("Extended"), 45, 15000).unwrap(),
+            ServiceTransition::Updated
+        );
+        assert_eq!(service.name().as_str(), "Extended");
+        assert_eq!(service.duration_minutes(), 45);
+        assert_eq!(service.price_cents(), 15000);
+        assert_eq!(
+            service.update_details(name("Extended"), 45, 0).unwrap(),
+            ServiceTransition::Updated
+        );
+        assert_eq!(service.price_cents(), 0);
+        assert_eq!(service.deactivate(), ServiceTransition::Deactivated);
+        assert_eq!(service.deactivate(), ServiceTransition::NoOp);
+        assert_eq!(service.reactivate(), ServiceTransition::Reactivated);
+        assert_eq!(service.reactivate(), ServiceTransition::NoOp);
+    }
+
+    #[test]
+    fn inactive_service_rehydrates_without_changing_identity_or_tenant() {
+        let service = Service::rehydrate(
+            service_id(),
+            clinic_id(),
+            name("Consultation"),
+            30,
+            12500,
+            false,
+        )
+        .unwrap();
+        assert_eq!(service.id(), service_id());
+        assert_eq!(service.clinic_id(), clinic_id());
+        assert!(!service.is_active());
+        assert_eq!(
+            Service::rehydrate(service_id(), clinic_id(), name("Service"), 0, 1, true),
+            Err(ServiceValueError::InvalidDuration)
+        );
+        assert_eq!(
+            Service::rehydrate(service_id(), clinic_id(), name("Service"), 1, -1, true),
+            Err(ServiceValueError::InvalidPrice)
+        );
+    }
+}
 
 #[cfg(test)]
 mod tests {

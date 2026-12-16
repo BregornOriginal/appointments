@@ -17,6 +17,58 @@ export class ApiError extends Error {
     super(message);
   }
 }
+export type ClinicRole = "owner" | "secretary" | "professional";
+export interface ClinicMembership {
+  clinic_id: string;
+  user_id: string;
+  status: "active" | "inactive";
+  roles: string[];
+}
+export interface ProfessionalAccountLinkage {
+  clinic_id: string;
+  professional_id: string;
+  user_id: string | null;
+}
+export interface ManagementClinic {
+  id: string;
+  name: string;
+  slug: string;
+  timezone: string;
+  publication_status: "draft" | "published";
+}
+export interface OwnProfessional {
+  clinic_id: string;
+  professional_id: string | null;
+  professional_name?: string | null;
+}
+export interface Page<T> {
+  items: T[];
+  next_cursor: string | null;
+}
+export interface Professional {
+  professional_id: string;
+  clinic_id: string;
+  name: string;
+  active: boolean;
+}
+export interface Service {
+  service_id: string;
+  clinic_id: string;
+  name: string;
+  duration_minutes: number;
+  price_cents: number;
+  active: boolean;
+}
+export interface ScheduleInterval {
+  day_of_week: number;
+  start_time: string;
+  end_time: string;
+}
+export interface WeeklySchedule {
+  clinic_id: string;
+  professional_id: string;
+  intervals: ScheduleInterval[];
+}
 export async function authenticatedRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const authenticated = await auth();
   return api(
@@ -66,7 +118,14 @@ async function auth(): Promise<{ headers: HeadersInit; token: string }> {
 }
 export async function listAppointments(): Promise<Appointment[]> {
   const authenticated = await auth();
-  return api("/appointments", { headers: authenticated.headers }, authenticated.token);
+  const result = await api<unknown>(
+    "/appointments",
+    { headers: authenticated.headers },
+    authenticated.token,
+  );
+  if (!Array.isArray(result))
+    throw new ApiError(502, "malformed_response", "La respuesta de turnos no es válida.");
+  return result as Appointment[];
 }
 
 export async function createAppointment(request: CreateAppointmentRequest): Promise<Appointment> {
@@ -92,4 +151,188 @@ export async function saveProfile(input: PatientProfileInput): Promise<PatientPr
     { method: "PUT", headers: authenticated.headers, body: JSON.stringify(input) },
     authenticated.token,
   );
+}
+
+export function listMyMemberships(): Promise<ClinicMembership[]> {
+  return authenticatedRequest("/me/memberships");
+}
+
+export function getManagementClinic(clinicId: string): Promise<ManagementClinic> {
+  return authenticatedRequest(`/management/clinics/${encodeURIComponent(clinicId)}`);
+}
+
+export function getOwnProfessional(clinicId: string): Promise<OwnProfessional> {
+  return authenticatedRequest(`/me/memberships/${encodeURIComponent(clinicId)}/professional`);
+}
+export function listClinicMemberships(clinicId: string): Promise<ClinicMembership[]> {
+  return authenticatedRequest(managementPath(clinicId, "memberships"));
+}
+export function saveClinicMembership(
+  clinicId: string,
+  userId: string,
+  input: Pick<ClinicMembership, "status" | "roles">,
+): Promise<ClinicMembership> {
+  return authenticatedRequest(
+    `${managementPath(clinicId, "memberships")}/${encodeURIComponent(userId)}`,
+    { method: "PUT", body: JSON.stringify(input) },
+  );
+}
+export function getProfessionalAccount(
+  clinicId: string,
+  professionalId: string,
+): Promise<ProfessionalAccountLinkage> {
+  return authenticatedRequest(
+    `${managementPath(clinicId, "professionals")}/${encodeURIComponent(professionalId)}/account`,
+  );
+}
+export function linkProfessionalAccount(
+  clinicId: string,
+  professionalId: string,
+  userId: string,
+): Promise<ProfessionalAccountLinkage> {
+  return authenticatedRequest(
+    `${managementPath(clinicId, "professionals")}/${encodeURIComponent(professionalId)}/account`,
+    { method: "PUT", body: JSON.stringify({ user_id: userId }) },
+  );
+}
+export function unlinkProfessionalAccount(clinicId: string, professionalId: string): Promise<void> {
+  return authenticatedRequest(
+    `${managementPath(clinicId, "professionals")}/${encodeURIComponent(professionalId)}/account`,
+    { method: "DELETE", body: "{}" },
+  );
+}
+export function getProfessionalSchedule(
+  clinicId: string,
+  professionalId: string,
+): Promise<WeeklySchedule> {
+  return authenticatedRequest(
+    `${managementPath(clinicId, "professionals")}/${encodeURIComponent(professionalId)}/schedule`,
+  );
+}
+export function replaceProfessionalSchedule(
+  clinicId: string,
+  professionalId: string,
+  intervals: ScheduleInterval[],
+): Promise<WeeklySchedule> {
+  return authenticatedRequest(
+    `${managementPath(clinicId, "professionals")}/${encodeURIComponent(professionalId)}/schedule`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ intervals }),
+    },
+  );
+}
+
+function managementPath(clinicId: string, resource: string): string {
+  return `/management/clinics/${encodeURIComponent(clinicId)}/${resource}`;
+}
+export function listProfessionals(clinicId: string, cursor?: string): Promise<Page<Professional>> {
+  return listManagement<Professional>(managementPath(clinicId, "professionals"), cursor);
+}
+export function getProfessional(clinicId: string, id: string): Promise<Professional> {
+  return authenticatedRequest(
+    `${managementPath(clinicId, "professionals")}/${encodeURIComponent(id)}`,
+  );
+}
+export function createProfessional(clinicId: string, name: string): Promise<Professional> {
+  return authenticatedRequest(managementPath(clinicId, "professionals"), {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
+}
+export function renameProfessional(
+  clinicId: string,
+  id: string,
+  name: string,
+): Promise<Professional> {
+  return authenticatedRequest(
+    `${managementPath(clinicId, "professionals")}/${encodeURIComponent(id)}`,
+    { method: "PATCH", body: JSON.stringify({ name }) },
+  );
+}
+export function setProfessionalActive(
+  clinicId: string,
+  id: string,
+  active: boolean,
+): Promise<Professional> {
+  return authenticatedRequest(
+    `${managementPath(clinicId, "professionals")}/${encodeURIComponent(id)}/${active ? "reactivate" : "deactivate"}`,
+    { method: "POST", body: "{}" },
+  );
+}
+export function listServices(clinicId: string, cursor?: string): Promise<Page<Service>> {
+  return listManagement<Service>(managementPath(clinicId, "services"), cursor);
+}
+export function listMyProfessionalServices(
+  clinicId: string,
+  cursor?: string,
+): Promise<Page<Service>> {
+  return listManagement<Service>(
+    `/me/memberships/${encodeURIComponent(clinicId)}/professional/services`,
+    cursor,
+  );
+}
+export function getService(clinicId: string, id: string): Promise<Service> {
+  return authenticatedRequest(`${managementPath(clinicId, "services")}/${encodeURIComponent(id)}`);
+}
+export function createService(
+  clinicId: string,
+  input: Omit<Service, "service_id" | "clinic_id" | "active">,
+): Promise<Service> {
+  return authenticatedRequest(managementPath(clinicId, "services"), {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+export function updateService(
+  clinicId: string,
+  id: string,
+  input: Omit<Service, "service_id" | "clinic_id" | "active">,
+): Promise<Service> {
+  return authenticatedRequest(`${managementPath(clinicId, "services")}/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+}
+export function setServiceActive(clinicId: string, id: string, active: boolean): Promise<Service> {
+  return authenticatedRequest(
+    `${managementPath(clinicId, "services")}/${encodeURIComponent(id)}/${active ? "reactivate" : "deactivate"}`,
+    { method: "POST", body: "{}" },
+  );
+}
+export function listProfessionalServices(
+  clinicId: string,
+  professionalId: string,
+  cursor?: string,
+): Promise<Page<string>> {
+  return listManagement<string>(
+    `${managementPath(clinicId, "professionals")}/${encodeURIComponent(professionalId)}/services`,
+    cursor,
+  );
+}
+export function listServiceProfessionals(
+  clinicId: string,
+  serviceId: string,
+  cursor?: string,
+): Promise<Page<string>> {
+  return listManagement<string>(
+    `${managementPath(clinicId, "services")}/${encodeURIComponent(serviceId)}/professionals`,
+    cursor,
+  );
+}
+export function setProfessionalService(
+  clinicId: string,
+  professionalId: string,
+  serviceId: string,
+  assigned: boolean,
+): Promise<void> {
+  return authenticatedRequest(
+    `${managementPath(clinicId, "professionals")}/${encodeURIComponent(professionalId)}/services/${encodeURIComponent(serviceId)}`,
+    { method: assigned ? "PUT" : "DELETE", body: "{}" },
+  );
+}
+function listManagement<T>(path: string, cursor?: string): Promise<Page<T>> {
+  const params = new URLSearchParams({ limit: "50" });
+  if (cursor) params.set("cursor", cursor);
+  return authenticatedRequest(`${path}?${params.toString()}`);
 }

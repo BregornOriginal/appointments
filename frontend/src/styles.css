@@ -18,6 +18,162 @@ body {
   color: #123b68;
   font-size: clamp(2rem, 4vw, 3rem);
 }
+.operational-workspace {
+  margin: 1rem 0;
+  padding: 1.25rem;
+  background: #eef6ff;
+  border: 1px solid #b8d2ee;
+  border-radius: 0.8rem;
+}
+.operational-header,
+.operational-clinic-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.operational-header h2,
+.operational-clinic-summary h3 {
+  margin: 0;
+  color: #123b68;
+}
+.eyebrow {
+  margin: 0 0 0.25rem;
+  color: #52657d;
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.operational-selector {
+  display: grid;
+  gap: 0.35rem;
+  max-width: 32rem;
+  margin: 1rem 0;
+  font-weight: 650;
+}
+.operational-selector select {
+  width: 100%;
+}
+.role-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.role-badge {
+  border-radius: 999px;
+  padding: 0.25rem 0.6rem;
+  color: #164e63;
+  background: #cffafe;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+.operational-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+.operational-nav a {
+  border-radius: 0.4rem;
+  padding: 0.5rem 0.7rem;
+  color: #123b68;
+  background: #fff;
+  border: 1px solid #b8d2ee;
+  text-decoration: none;
+}
+.operational-nav button {
+  border-radius: 0.4rem;
+  padding: 0.5rem 0.7rem;
+}
+.operational-nav button.active {
+  color: #fff;
+  background: #123b68;
+  border-color: #123b68;
+}
+.management-view {
+  display: grid;
+  gap: 0.8rem;
+  margin-top: 1rem;
+  padding: 1rem;
+  background: #fff;
+  border: 1px solid #d7e0ec;
+  border-radius: 0.6rem;
+}
+.management-view h3 {
+  margin: 0;
+  color: #123b68;
+}
+.management-form,
+.management-view label {
+  display: grid;
+  gap: 0.35rem;
+}
+.management-form {
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  align-items: end;
+}
+.management-list {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.management-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+.management-list li button:first-child {
+  flex: 1;
+  text-align: left;
+}
+.schedule-week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+.schedule-week section {
+  min-height: 5rem;
+  padding: 0.7rem;
+  border: 1px solid #d7e0ec;
+  border-radius: 0.5rem;
+  background: #f8fbff;
+}
+.schedule-week h4 {
+  margin: 0;
+  color: #123b68;
+}
+.schedule-week p {
+  margin-bottom: 0;
+  color: #64748b;
+}
+.schedule-week ul {
+  margin: 0.5rem 0 0;
+  padding-left: 1.1rem;
+}
+.schedule-editor {
+  display: grid;
+  gap: 0.7rem;
+  border-top: 1px solid #d7e0ec;
+  padding-top: 1rem;
+}
+.schedule-interval {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) minmax(9rem, 1fr) minmax(9rem, 1fr) auto;
+  gap: 0.5rem;
+  align-items: end;
+}
+@media (max-width: 42rem) {
+  .schedule-week {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .schedule-interval {
+    grid-template-columns: 1fr 1fr;
+  }
+}
 .app-section,
 .administration-panel {
   margin: 1rem 0;
@@ -219,6 +375,11 @@ code {
   }
   .owner-row button {
     margin-left: 0;
+  }
+  .operational-header,
+  .operational-clinic-summary {
+    align-items: flex-start;
+    flex-direction: column;
   }
 }
 .profile-form {

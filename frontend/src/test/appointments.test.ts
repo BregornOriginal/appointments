@@ -27,6 +27,10 @@ import { App, browserTimeZone, formatDateTime, formatTime, timeZoneLabel } from 
 beforeEach(() => {
   authState.status = "anonymous";
   authState.userId = undefined;
+  authState.getToken.mockReset();
+  authState.getToken.mockResolvedValue(undefined);
+  vi.mocked(accessToken).mockReset();
+  vi.mocked(accessToken).mockResolvedValue("test-token");
 });
 
 test("booking requests do not expose a client-controlled patient id", () => {
@@ -92,7 +96,7 @@ test("discards a stale clinic response after a newer selection", async () => {
   document.body.appendChild(container);
   const root = createRoot(container);
   await act(async () => {
-    root.render(createElement(App));
+    act(() => root.render(createElement(App)));
   });
   await act(async () => {
     pending.shift()?.resolve({
@@ -140,6 +144,126 @@ test("discards a stale clinic response after a newer selection", async () => {
   });
   const detailHeading = container.querySelectorAll("h2")[1]?.textContent;
   expect(detailHeading).toBe("New");
+  root.unmount();
+  container.remove();
+});
+
+test("authenticated readiness loads appointments without a timer and exposes the initial state", async () => {
+  authState.status = "authenticated";
+  authState.userId = "patient-1";
+  authState.getToken.mockResolvedValue("ready-token");
+  vi.mocked(accessToken).mockResolvedValue("access-token");
+  globalThis.fetch = vi.fn(async (input) => {
+    const url = String(input);
+    if (url.includes("/appointments"))
+      return { ok: true, json: async () => ({ data: [] }) } as Response;
+    if (url.includes("/profile"))
+      return { ok: false, status: 404, json: async () => ({}) } as Response;
+    return { ok: true, json: async () => ({ data: [] }) } as Response;
+  });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => root.render(createElement(App)));
+  await act(async () => undefined);
+  expect(container.textContent).toContain("No hay turnos para mostrar.");
+  expect(
+    vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes("/appointments")),
+  ).toBe(true);
+  root.unmount();
+  container.remove();
+});
+
+test("a stale appointment failure cannot overwrite a newer success, and retry recovers current failures", async () => {
+  authState.status = "authenticated";
+  authState.userId = "patient-1";
+  authState.getToken.mockResolvedValue("ready-token");
+  vi.mocked(accessToken).mockResolvedValue("access-token");
+  let appointmentCalls = 0;
+  let rejectFirst!: (cause: Error) => void;
+  globalThis.fetch = vi.fn((input) => {
+    const url = String(input);
+    if (url.includes("/appointments")) {
+      appointmentCalls += 1;
+      if (appointmentCalls === 1)
+        return new Promise<Response>((_, reject) => {
+          rejectFirst = reject;
+        });
+      return Promise.resolve({ ok: true, json: async () => ({ data: [] }) } as Response);
+    }
+    if (url.includes("/profile"))
+      return Promise.resolve({ ok: false, status: 404, json: async () => ({}) } as Response);
+    return Promise.resolve({ ok: true, json: async () => ({ data: [] }) } as Response);
+  }) as typeof fetch;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => root.render(createElement(App)));
+  await act(async () => undefined);
+  await act(async () =>
+    [...container.querySelectorAll("button")]
+      .find((button) => button.textContent?.includes("Actualizar turnos"))
+      ?.click(),
+  );
+  expect(container.textContent).toContain("No hay turnos para mostrar.");
+  await act(async () => rejectFirst(new Error("old failure")));
+  expect(container.textContent).not.toContain("old failure");
+  root.unmount();
+  container.remove();
+});
+
+test("token-readiness rejection is safe and does not show a successful empty state", async () => {
+  authState.status = "authenticated";
+  authState.userId = "patient-1";
+  authState.getToken.mockRejectedValue(new Error("token unavailable"));
+  globalThis.fetch = vi
+    .fn()
+    .mockResolvedValue({ ok: true, json: async () => ({ data: [] }) } as Response);
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => root.render(createElement(App)));
+  await act(async () => undefined);
+  expect(container.textContent).toContain("No se pudo preparar la sesión");
+  expect(container.textContent).not.toContain("No hay turnos para mostrar.");
+  root.unmount();
+  container.remove();
+});
+
+test("logout and identity switching invalidate pending appointment responses", async () => {
+  authState.status = "authenticated";
+  authState.userId = "patient-1";
+  authState.getToken.mockResolvedValue("ready-token");
+  vi.mocked(accessToken).mockResolvedValue("access-token");
+  let resolveOld!: (response: Response) => void;
+  globalThis.fetch = vi.fn((input) => {
+    const url = String(input);
+    if (url.includes("/appointments"))
+      return new Promise<Response>((resolve) => {
+        resolveOld = resolve;
+      });
+    if (url.includes("/profile"))
+      return Promise.resolve({ ok: false, status: 404, json: async () => ({}) } as Response);
+    return Promise.resolve({ ok: true, json: async () => ({ data: [] }) } as Response);
+  }) as typeof fetch;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => root.render(createElement(App)));
+  authState.userId = "patient-2";
+  await act(async () => root.render(createElement(App)));
+  await act(async () =>
+    resolveOld({
+      ok: true,
+      json: async () => ({
+        data: [{ id: "stale", status: "confirmed", starts_at: "2027-01-07T14:00:00Z" }],
+      }),
+    } as Response),
+  );
+  expect(container.textContent).not.toContain("stale");
+  authState.status = "anonymous";
+  await act(async () => root.render(createElement(App)));
+  expect(container.textContent).toContain("Iniciá sesión para consultar tus turnos.");
   root.unmount();
   container.remove();
 });

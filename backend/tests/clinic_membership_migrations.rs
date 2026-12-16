@@ -187,10 +187,10 @@ async fn migration_0006_records_sqlx_metadata() {
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(metadata.len(), 8);
+    assert_eq!(metadata.len(), 13);
     assert_eq!(
         metadata.iter().map(|row| row.0).collect::<Vec<_>>(),
-        (1..=8).collect::<Vec<_>>()
+        (1..=13).collect::<Vec<_>>()
     );
     assert!(metadata.iter().all(|row| row.2));
     for (version, description, success, checksum) in metadata {

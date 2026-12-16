@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{
         Extension, Path, Query, State,
         rejection::{JsonRejection, PathRejection, StringRejection},
@@ -9,14 +10,17 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveTime, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
     application::{AppointmentRepository, book},
     auth::AuthenticatedIdentity,
-    clinic::{ClinicId, ClinicMembership, ClinicRole, MembershipStatus},
+    clinic::{
+        ClinicId, ClinicMembership, ClinicPublicationStatus, ClinicRole, MembershipStatus,
+        Professional, ProfessionalId, ProfessionalName, Service, ServiceId, ServiceName,
+    },
     clinic_application::{ClinicApplicationError, ClinicApplicationService},
     domain::{Availability, BookingRequest, ClinicDetail, ClinicSummary},
     error::{ApiError, ClinicApiError},
@@ -24,7 +28,17 @@ use crate::{
     platform_administration::{
         ClinicOwnerView, PlatformAdministrationError, PlatformAdministrationService,
     },
+    professional_account_persistence::{
+        GuardedProfessionalAccountService, ProfessionalAccountError,
+    },
+    professional_persistence::{GuardedProfessionalService, ProfessionalCursor},
+    professional_service_persistence::{
+        AssociationCursor, GuardedProfessionalServiceAssociationService,
+    },
     profile::{PatientProfile, PatientProfileInput},
+    schedule::{DayOfWeek, ProfessionalWeeklySchedule, WeeklyScheduleInterval},
+    schedule_persistence::GuardedScheduleService,
+    service_persistence::{GuardedServiceService, ServiceCursor},
 };
 
 type Repository = Arc<dyn AppointmentRepository>;
@@ -140,6 +154,226 @@ pub fn router_with_platform(
         .layer(axum::Extension(platform_service))
         .layer(axum::Extension(platform_identity))
         .layer(axum::Extension(platform_auth))
+}
+
+pub fn router_with_professionals(
+    repository: Repository,
+    identity_repository: Arc<dyn IdentityRepository>,
+    auth: crate::auth::AuthConfig,
+    clinic_service: Arc<ClinicApplicationService>,
+    professional_service: Arc<GuardedProfessionalService>,
+) -> Router {
+    let professional_auth = auth.clone();
+    let professional_identity = identity_repository.clone();
+    let professional_routes = professional_routes()
+        .layer(axum::Extension(professional_auth))
+        .layer(axum::Extension(professional_identity))
+        .layer(axum::Extension(professional_service));
+    router_with_clinics(repository, identity_repository, auth, clinic_service)
+        .merge(professional_routes)
+}
+
+pub fn router_with_platform_and_professionals(
+    repository: Repository,
+    identity_repository: Arc<dyn IdentityRepository>,
+    auth: crate::auth::AuthConfig,
+    clinic_service: Arc<ClinicApplicationService>,
+    platform_service: Arc<PlatformAdministrationService>,
+    professional_service: Arc<GuardedProfessionalService>,
+) -> Router {
+    let professional_auth = auth.clone();
+    let professional_identity = identity_repository.clone();
+    let professional_routes = professional_routes()
+        .layer(axum::Extension(professional_auth))
+        .layer(axum::Extension(professional_identity))
+        .layer(axum::Extension(professional_service));
+    router_with_platform(
+        repository,
+        identity_repository,
+        auth,
+        clinic_service,
+        platform_service,
+    )
+    .merge(professional_routes)
+}
+
+pub fn router_with_platform_and_professionals_and_services(
+    repository: Repository,
+    identity_repository: Arc<dyn IdentityRepository>,
+    auth: crate::auth::AuthConfig,
+    clinic_service: Arc<ClinicApplicationService>,
+    platform_service: Arc<PlatformAdministrationService>,
+    professional_service: Arc<GuardedProfessionalService>,
+    service_service: Arc<GuardedServiceService>,
+) -> Router {
+    let professional_auth = auth.clone();
+    let professional_identity = identity_repository.clone();
+    let professional_routes = professional_routes()
+        .layer(axum::Extension(professional_auth))
+        .layer(axum::Extension(professional_identity))
+        .layer(axum::Extension(professional_service));
+    let service_auth = auth.clone();
+    let service_identity = identity_repository.clone();
+    let service_routes = service_routes()
+        .layer(axum::Extension(service_auth))
+        .layer(axum::Extension(service_identity))
+        .layer(axum::Extension(service_service));
+    router_with_platform(
+        repository,
+        identity_repository,
+        auth,
+        clinic_service,
+        platform_service,
+    )
+    .merge(professional_routes)
+    .merge(service_routes)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn router_with_platform_and_professionals_and_services_and_associations(
+    repository: Repository,
+    identity_repository: Arc<dyn IdentityRepository>,
+    auth: crate::auth::AuthConfig,
+    clinic_service: Arc<ClinicApplicationService>,
+    platform_service: Arc<PlatformAdministrationService>,
+    professional_service: Arc<GuardedProfessionalService>,
+    service_service: Arc<GuardedServiceService>,
+    association_service: Arc<GuardedProfessionalServiceAssociationService>,
+) -> Router {
+    router_with_platform_and_professionals_and_services(
+        repository,
+        identity_repository.clone(),
+        auth.clone(),
+        clinic_service,
+        platform_service,
+        professional_service,
+        service_service,
+    )
+    .merge(
+        association_routes()
+            .layer(axum::Extension(auth))
+            .layer(axum::Extension(identity_repository))
+            .layer(axum::Extension(association_service)),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn router_with_platform_and_professionals_and_services_and_associations_and_schedule(
+    repository: Repository,
+    identity_repository: Arc<dyn IdentityRepository>,
+    auth: crate::auth::AuthConfig,
+    clinic_service: Arc<ClinicApplicationService>,
+    platform_service: Arc<PlatformAdministrationService>,
+    professional_service: Arc<GuardedProfessionalService>,
+    service_service: Arc<GuardedServiceService>,
+    association_service: Arc<GuardedProfessionalServiceAssociationService>,
+    schedule_service: Arc<GuardedScheduleService>,
+    account_service: Arc<GuardedProfessionalAccountService>,
+) -> Router {
+    router_with_platform_and_professionals_and_services_and_associations(
+        repository,
+        identity_repository.clone(),
+        auth.clone(),
+        clinic_service,
+        platform_service,
+        professional_service,
+        service_service,
+        association_service,
+    )
+    .merge(
+        schedule_routes()
+            .layer(axum::Extension(auth.clone()))
+            .layer(axum::Extension(identity_repository.clone()))
+            .layer(axum::Extension(schedule_service)),
+    )
+    .merge(
+        professional_account_routes()
+            .layer(axum::Extension(auth.clone()))
+            .layer(axum::Extension(identity_repository.clone()))
+            .layer(axum::Extension(account_service)),
+    )
+}
+
+fn professional_account_routes() -> Router {
+    Router::new().route(
+        "/api/v1/management/clinics/{clinic_id}/professionals/{professional_id}/account",
+        get(get_professional_account)
+            .put(put_professional_account)
+            .delete(delete_professional_account),
+    )
+}
+
+fn professional_routes() -> Router {
+    Router::new()
+        .route(
+            "/api/v1/management/clinics/{clinic_id}/professionals",
+            get(list_professionals).post(create_professional),
+        )
+        .route(
+            "/api/v1/management/clinics/{clinic_id}/professionals/{professional_id}",
+            get(get_professional).patch(rename_professional),
+        )
+        .route(
+            "/api/v1/management/clinics/{clinic_id}/professionals/{professional_id}/deactivate",
+            axum::routing::post(deactivate_professional),
+        )
+        .route(
+            "/api/v1/management/clinics/{clinic_id}/professionals/{professional_id}/reactivate",
+            axum::routing::post(reactivate_professional),
+        )
+}
+
+fn service_routes() -> Router {
+    Router::new()
+        .route(
+            "/api/v1/me/memberships/{clinic_id}/professional/services",
+            get(list_my_professional_services),
+        )
+        .route(
+            "/api/v1/management/clinics/{clinic_id}/services",
+            get(list_services).post(create_service),
+        )
+        .route(
+            "/api/v1/management/clinics/{clinic_id}/services/{service_id}",
+            get(get_service).patch(update_service),
+        )
+        .route(
+            "/api/v1/management/clinics/{clinic_id}/services/{service_id}/deactivate",
+            axum::routing::post(deactivate_service),
+        )
+        .route(
+            "/api/v1/management/clinics/{clinic_id}/services/{service_id}/reactivate",
+            axum::routing::post(reactivate_service),
+        )
+}
+
+fn association_routes() -> Router {
+    Router::new()
+        .route(
+            "/api/v1/management/clinics/{clinic_id}/professionals/{professional_id}/services",
+            get(list_associated_services),
+        )
+        .route(
+            "/api/v1/management/clinics/{clinic_id}/services/{service_id}/professionals",
+            get(list_associated_professionals),
+        )
+        .route(
+            "/api/v1/management/clinics/{clinic_id}/professionals/{professional_id}/services/{service_id}",
+            axum::routing::put(assign_association)
+                .delete(remove_association),
+        )
+}
+
+fn schedule_routes() -> Router {
+    Router::new()
+        .route(
+            "/api/v1/me/memberships/{clinic_id}/professional",
+            get(get_my_professional),
+        )
+        .route(
+            "/api/v1/management/clinics/{clinic_id}/professionals/{professional_id}/schedule",
+            get(get_management_schedule).put(put_management_schedule),
+        )
 }
 
 #[derive(Serialize)]
@@ -669,6 +903,7 @@ struct ManagementClinicResponse {
     name: String,
     slug: String,
     timezone: String,
+    publication_status: &'static str,
 }
 
 #[derive(Deserialize)]
@@ -736,6 +971,10 @@ async fn get_management_clinic(
         name: clinic.name().as_str().into(),
         slug: clinic.slug().as_str().into(),
         timezone: clinic.timezone().as_str().into(),
+        publication_status: match clinic.publication_status() {
+            ClinicPublicationStatus::Draft => "draft",
+            ClinicPublicationStatus::Published => "published",
+        },
     }))
 }
 
@@ -780,6 +1019,923 @@ async fn put_management_membership(
         .await
         .map_err(ClinicApiError::Application)?;
     Ok(Json(membership_response(result)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleIntervalRequest {
+    day_of_week: i16,
+    start_time: String,
+    end_time: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleReplacementRequest {
+    intervals: Vec<ScheduleIntervalRequest>,
+}
+
+#[derive(Serialize)]
+struct ScheduleIntervalResponse {
+    day_of_week: u8,
+    start_time: String,
+    end_time: String,
+}
+
+#[derive(Serialize)]
+struct ScheduleResponse {
+    clinic_id: Uuid,
+    professional_id: Uuid,
+    intervals: Vec<ScheduleIntervalResponse>,
+}
+
+fn schedule_response(schedule: ProfessionalWeeklySchedule) -> ScheduleResponse {
+    ScheduleResponse {
+        clinic_id: schedule.clinic_id().as_uuid(),
+        professional_id: schedule.professional_id().as_uuid(),
+        intervals: schedule
+            .intervals()
+            .iter()
+            .map(|interval| ScheduleIntervalResponse {
+                day_of_week: u8::from(interval.day()),
+                start_time: interval.start().format("%H:%M:%S%.6f").to_string(),
+                end_time: interval.end().format("%H:%M:%S%.6f").to_string(),
+            })
+            .collect(),
+    }
+}
+
+fn parse_schedule_time(value: &str) -> Result<NaiveTime, ClinicApplicationError> {
+    let time = NaiveTime::parse_from_str(value, "%H:%M:%S%.f")
+        .map_err(|_| ClinicApplicationError::Validation("invalid schedule time".to_owned()))?;
+    if time.nanosecond() >= 1_000_000_000 || time.nanosecond() % 1_000 != 0 {
+        return Err(ClinicApplicationError::Validation(
+            "invalid schedule time".to_owned(),
+        ));
+    }
+    Ok(time)
+}
+
+fn parse_schedule_request(
+    clinic_id: ClinicId,
+    professional_id: ProfessionalId,
+    request: ScheduleReplacementRequest,
+) -> Result<Vec<WeeklyScheduleInterval>, ClinicApplicationError> {
+    request
+        .intervals
+        .into_iter()
+        .map(|interval| {
+            let day = DayOfWeek::try_from(interval.day_of_week).map_err(|_| {
+                ClinicApplicationError::Validation("invalid day of week".to_owned())
+            })?;
+            let start = parse_schedule_time(&interval.start_time)?;
+            let end = parse_schedule_time(&interval.end_time)?;
+            WeeklyScheduleInterval::new(day, start, end)
+                .map_err(|_| ClinicApplicationError::Validation("invalid schedule".to_owned()))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .and_then(|intervals| {
+            ProfessionalWeeklySchedule::new(clinic_id, professional_id, intervals.clone())
+                .map(|_| intervals)
+                .map_err(|_| ClinicApplicationError::Validation("invalid schedule".to_owned()))
+        })
+}
+
+async fn get_management_schedule(
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedScheduleService>>,
+    identity: AuthenticatedIdentity,
+) -> Result<Json<ScheduleResponse>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path((clinic_id, professional_id)) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    service
+        .read(
+            UserId::new(actor),
+            ClinicId::new(clinic_id),
+            ProfessionalId::new(professional_id),
+        )
+        .await
+        .map(schedule_response)
+        .map(Json)
+        .map_err(ClinicApiError::Application)
+}
+
+#[derive(Serialize)]
+struct OwnProfessionalResponse {
+    clinic_id: Uuid,
+    professional_id: Option<Uuid>,
+    professional_name: Option<String>,
+}
+
+async fn get_my_professional(
+    path: Result<Path<Uuid>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedScheduleService>>,
+    identity: AuthenticatedIdentity,
+) -> Result<Json<OwnProfessionalResponse>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path(clinic_id) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    let clinic_id = ClinicId::new(clinic_id);
+    let professional = service
+        .resolve_own_professional_details(UserId::new(actor), clinic_id)
+        .await
+        .map_err(ClinicApiError::Application)?;
+    Ok(Json(OwnProfessionalResponse {
+        clinic_id: clinic_id.as_uuid(),
+        professional_id: professional.as_ref().map(|(id, _)| id.as_uuid()),
+        professional_name: professional.map(|(_, name)| name),
+    }))
+}
+
+async fn put_management_schedule(
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedScheduleService>>,
+    identity: AuthenticatedIdentity,
+    payload: Result<Json<ScheduleReplacementRequest>, JsonRejection>,
+) -> Result<Json<ScheduleResponse>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path((clinic_id, professional_id)) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    let Json(payload) = payload.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid request".into()))
+    })?;
+    let clinic_id = ClinicId::new(clinic_id);
+    let professional_id = ProfessionalId::new(professional_id);
+    let intervals = parse_schedule_request(clinic_id, professional_id, payload)
+        .map_err(ClinicApiError::Application)?;
+    service
+        .replace(UserId::new(actor), clinic_id, professional_id, intervals)
+        .await
+        .map(schedule_response)
+        .map(Json)
+        .map_err(ClinicApiError::Application)
+}
+
+#[derive(Serialize)]
+struct ProfessionalAccountResponse {
+    clinic_id: Uuid,
+    professional_id: Uuid,
+    user_id: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfessionalAccountRequest {
+    user_id: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyProfessionalAccountDeleteRequest {}
+
+fn professional_account_response(
+    linkage: crate::professional_account::ProfessionalAccountLinkage,
+) -> ProfessionalAccountResponse {
+    ProfessionalAccountResponse {
+        clinic_id: linkage.clinic_id().as_uuid(),
+        professional_id: linkage.professional_id().as_uuid(),
+        user_id: linkage.linked_user_id().map(|value| value.as_uuid()),
+    }
+}
+
+fn professional_account_api_error(error: ProfessionalAccountError) -> ClinicApiError {
+    let application = match error {
+        ProfessionalAccountError::NotFound => ClinicApplicationError::NotFound,
+        ProfessionalAccountError::Forbidden => ClinicApplicationError::Forbidden,
+        ProfessionalAccountError::Validation(error) => {
+            ClinicApplicationError::Validation(error.to_string())
+        }
+        ProfessionalAccountError::Conflict => ClinicApplicationError::BusinessConflict,
+        ProfessionalAccountError::Integrity(message) => ClinicApplicationError::Persistence(
+            crate::clinic_persistence::ClinicPersistenceError::Integrity(message),
+        ),
+        ProfessionalAccountError::Persistence(error) => ClinicApplicationError::from(error),
+    };
+    ClinicApiError::Application(application)
+}
+
+async fn get_professional_account(
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedProfessionalAccountService>>,
+    identity: AuthenticatedIdentity,
+) -> Result<Json<ProfessionalAccountResponse>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path((clinic_id, professional_id)) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    service
+        .read(
+            UserId::new(actor),
+            ClinicId::new(clinic_id),
+            ProfessionalId::new(professional_id),
+        )
+        .await
+        .map(professional_account_response)
+        .map(Json)
+        .map_err(professional_account_api_error)
+}
+
+async fn put_professional_account(
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedProfessionalAccountService>>,
+    identity: AuthenticatedIdentity,
+    payload: Result<Json<ProfessionalAccountRequest>, JsonRejection>,
+) -> Result<Json<ProfessionalAccountResponse>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path((clinic_id, professional_id)) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    let Json(payload) = payload.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid request".into()))
+    })?;
+    service
+        .link(
+            UserId::new(actor),
+            ClinicId::new(clinic_id),
+            ProfessionalId::new(professional_id),
+            UserId::new(payload.user_id),
+        )
+        .await
+        .map(professional_account_response)
+        .map(Json)
+        .map_err(professional_account_api_error)
+}
+
+async fn delete_professional_account(
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedProfessionalAccountService>>,
+    identity: AuthenticatedIdentity,
+    body: Bytes,
+) -> Result<StatusCode, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path((clinic_id, professional_id)) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    if !body.is_empty() {
+        serde_json::from_slice::<EmptyProfessionalAccountDeleteRequest>(&body).map_err(|_| {
+            ClinicApiError::Application(ClinicApplicationError::Validation(
+                "invalid request".into(),
+            ))
+        })?;
+    }
+    service
+        .unlink(
+            UserId::new(actor),
+            ClinicId::new(clinic_id),
+            ProfessionalId::new(professional_id),
+        )
+        .await
+        .map_err(professional_account_api_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfessionalNameRequest {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct ProfessionalQuery {
+    limit: Option<i64>,
+    cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ProfessionalResponse {
+    professional_id: Uuid,
+    clinic_id: Uuid,
+    name: String,
+    active: bool,
+}
+
+#[derive(Serialize)]
+struct ProfessionalPageResponse {
+    items: Vec<ProfessionalResponse>,
+    next_cursor: Option<String>,
+}
+
+fn professional_response(professional: Professional) -> ProfessionalResponse {
+    ProfessionalResponse {
+        professional_id: professional.id().as_uuid(),
+        clinic_id: professional.clinic_id().as_uuid(),
+        name: professional.name().as_str().to_owned(),
+        active: professional.is_active(),
+    }
+}
+
+fn professional_cursor(value: &str) -> Result<ProfessionalCursor, ClinicApplicationError> {
+    let (name, id) = value
+        .rsplit_once('|')
+        .ok_or_else(|| ClinicApplicationError::Validation("invalid cursor".into()))?;
+    let name = ProfessionalName::from_persisted(name)
+        .map_err(|_| ClinicApplicationError::Validation("invalid cursor".into()))?;
+    let id = Uuid::parse_str(id)
+        .map_err(|_| ClinicApplicationError::Validation("invalid cursor".into()))?;
+    if id.is_nil() {
+        return Err(ClinicApplicationError::Validation("invalid cursor".into()));
+    }
+    Ok(ProfessionalCursor {
+        name: name.as_str().to_owned(),
+        id: ProfessionalId::new(id),
+    })
+}
+
+fn professional_next_cursor(cursor: Option<ProfessionalCursor>) -> Option<String> {
+    cursor.map(|value| format!("{}|{}", value.name, value.id.as_uuid()))
+}
+
+async fn list_professionals(
+    path: Result<Path<Uuid>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedProfessionalService>>,
+    identity: AuthenticatedIdentity,
+    query: Result<Query<ProfessionalQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<ProfessionalPageResponse>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path(clinic_id) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    let Query(query) = query.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid query".into()))
+    })?;
+    let limit = query.limit.unwrap_or(50);
+    let limit = u32::try_from(limit).map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid limit".into()))
+    })?;
+    let cursor = query
+        .cursor
+        .as_deref()
+        .map(professional_cursor)
+        .transpose()
+        .map_err(ClinicApiError::Application)?;
+    let page = service
+        .list(UserId::new(actor), ClinicId::new(clinic_id), limit, cursor)
+        .await
+        .map_err(ClinicApiError::Application)?;
+    Ok(Json(ProfessionalPageResponse {
+        items: page.items.into_iter().map(professional_response).collect(),
+        next_cursor: professional_next_cursor(page.next_cursor),
+    }))
+}
+
+async fn get_professional(
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedProfessionalService>>,
+    identity: AuthenticatedIdentity,
+) -> Result<Json<ProfessionalResponse>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path((clinic_id, professional_id)) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    service
+        .read(
+            UserId::new(actor),
+            ClinicId::new(clinic_id),
+            ProfessionalId::new(professional_id),
+        )
+        .await
+        .map(professional_response)
+        .map(Json)
+        .map_err(ClinicApiError::Application)
+}
+
+async fn create_professional(
+    path: Result<Path<Uuid>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedProfessionalService>>,
+    identity: AuthenticatedIdentity,
+    payload: Result<Json<ProfessionalNameRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<ProfessionalResponse>), ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path(clinic_id) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    let Json(payload) = payload.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid request".into()))
+    })?;
+    let name = ProfessionalName::try_from(payload.name.as_str()).map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid name".into()))
+    })?;
+    let professional = service
+        .create(UserId::new(actor), ClinicId::new(clinic_id), name)
+        .await
+        .map_err(ClinicApiError::Application)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(professional_response(professional)),
+    ))
+}
+
+async fn rename_professional(
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedProfessionalService>>,
+    identity: AuthenticatedIdentity,
+    payload: Result<Json<ProfessionalNameRequest>, JsonRejection>,
+) -> Result<Json<ProfessionalResponse>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path((clinic_id, professional_id)) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    let Json(payload) = payload.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid request".into()))
+    })?;
+    let name = ProfessionalName::try_from(payload.name.as_str()).map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid name".into()))
+    })?;
+    service
+        .rename(
+            UserId::new(actor),
+            ClinicId::new(clinic_id),
+            ProfessionalId::new(professional_id),
+            name,
+        )
+        .await
+        .map(professional_response)
+        .map(Json)
+        .map_err(ClinicApiError::Application)
+}
+
+async fn parse_professional_empty_mutation(
+    body: Result<String, StringRejection>,
+) -> Result<(), ClinicApiError> {
+    let body = body.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid request".into()))
+    })?;
+    if body.trim().is_empty() {
+        return Ok(());
+    }
+    let value: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid request".into()))
+    })?;
+    if value.as_object().is_some_and(|object| object.is_empty()) {
+        Ok(())
+    } else {
+        Err(ClinicApiError::Application(
+            ClinicApplicationError::Validation("invalid request".into()),
+        ))
+    }
+}
+
+async fn deactivate_professional(
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedProfessionalService>>,
+    identity: AuthenticatedIdentity,
+    body: Result<String, StringRejection>,
+) -> Result<Json<ProfessionalResponse>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    parse_professional_empty_mutation(body).await?;
+    let Path((clinic_id, professional_id)) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    service
+        .deactivate(
+            UserId::new(actor),
+            ClinicId::new(clinic_id),
+            ProfessionalId::new(professional_id),
+        )
+        .await
+        .map(professional_response)
+        .map(Json)
+        .map_err(ClinicApiError::Application)
+}
+
+async fn reactivate_professional(
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedProfessionalService>>,
+    identity: AuthenticatedIdentity,
+    body: Result<String, StringRejection>,
+) -> Result<Json<ProfessionalResponse>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    parse_professional_empty_mutation(body).await?;
+    let Path((clinic_id, professional_id)) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    service
+        .reactivate(
+            UserId::new(actor),
+            ClinicId::new(clinic_id),
+            ProfessionalId::new(professional_id),
+        )
+        .await
+        .map(professional_response)
+        .map(Json)
+        .map_err(ClinicApiError::Application)
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServiceDetailsRequest {
+    name: String,
+    duration_minutes: i32,
+    price_cents: i32,
+}
+
+#[derive(Serialize)]
+struct ServiceResponse {
+    service_id: Uuid,
+    clinic_id: Uuid,
+    name: String,
+    duration_minutes: i32,
+    price_cents: i32,
+    active: bool,
+}
+
+#[derive(Serialize)]
+struct ServicePageResponse {
+    items: Vec<ServiceResponse>,
+    next_cursor: Option<String>,
+}
+
+fn service_response(service: Service) -> ServiceResponse {
+    ServiceResponse {
+        service_id: service.id().as_uuid(),
+        clinic_id: service.clinic_id().as_uuid(),
+        name: service.name().as_str().to_owned(),
+        duration_minutes: service.duration_minutes(),
+        price_cents: service.price_cents(),
+        active: service.is_active(),
+    }
+}
+
+fn service_cursor(value: &str) -> Result<ServiceCursor, ClinicApplicationError> {
+    let (name, id) = value
+        .rsplit_once('|')
+        .ok_or_else(|| ClinicApplicationError::Validation("invalid cursor".into()))?;
+    let name = ServiceName::from_persisted(name)
+        .map_err(|_| ClinicApplicationError::Validation("invalid cursor".into()))?;
+    let id = Uuid::parse_str(id)
+        .map_err(|_| ClinicApplicationError::Validation("invalid cursor".into()))?;
+    if id.is_nil() {
+        return Err(ClinicApplicationError::Validation("invalid cursor".into()));
+    }
+    Ok(ServiceCursor {
+        name: name.as_str().to_owned(),
+        id: ServiceId::new(id),
+    })
+}
+
+fn service_next_cursor(cursor: Option<ServiceCursor>) -> Option<String> {
+    cursor.map(|value| format!("{}|{}", value.name, value.id.as_uuid()))
+}
+
+async fn list_services(
+    path: Result<Path<Uuid>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedServiceService>>,
+    identity: AuthenticatedIdentity,
+    query: Result<Query<ProfessionalQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<ServicePageResponse>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path(clinic_id) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    let Query(query) = query.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid query".into()))
+    })?;
+    let limit = u32::try_from(query.limit.unwrap_or(50)).map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid limit".into()))
+    })?;
+    let cursor = query
+        .cursor
+        .as_deref()
+        .map(service_cursor)
+        .transpose()
+        .map_err(ClinicApiError::Application)?;
+    let page = service
+        .list(UserId::new(actor), ClinicId::new(clinic_id), limit, cursor)
+        .await
+        .map_err(ClinicApiError::Application)?;
+    Ok(Json(ServicePageResponse {
+        items: page.items.into_iter().map(service_response).collect(),
+        next_cursor: service_next_cursor(page.next_cursor),
+    }))
+}
+
+async fn list_my_professional_services(
+    path: Result<Path<Uuid>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedServiceService>>,
+    identity: AuthenticatedIdentity,
+    query: Result<Query<ProfessionalQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<ServicePageResponse>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path(clinic_id) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    let Query(query) = query.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid query".into()))
+    })?;
+    let limit = u32::try_from(query.limit.unwrap_or(50)).map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid limit".into()))
+    })?;
+    let cursor = query
+        .cursor
+        .as_deref()
+        .map(service_cursor)
+        .transpose()
+        .map_err(ClinicApiError::Application)?;
+    let page = service
+        .list_own(UserId::new(actor), ClinicId::new(clinic_id), limit, cursor)
+        .await
+        .map_err(ClinicApiError::Application)?;
+    Ok(Json(ServicePageResponse {
+        items: page.items.into_iter().map(service_response).collect(),
+        next_cursor: service_next_cursor(page.next_cursor),
+    }))
+}
+
+async fn get_service(
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedServiceService>>,
+    identity: AuthenticatedIdentity,
+) -> Result<Json<ServiceResponse>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path((clinic_id, service_id)) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    service
+        .read(
+            UserId::new(actor),
+            ClinicId::new(clinic_id),
+            ServiceId::new(service_id),
+        )
+        .await
+        .map(service_response)
+        .map(Json)
+        .map_err(ClinicApiError::Application)
+}
+
+async fn create_service(
+    path: Result<Path<Uuid>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedServiceService>>,
+    identity: AuthenticatedIdentity,
+    payload: Result<Json<ServiceDetailsRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<ServiceResponse>), ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path(clinic_id) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    let Json(payload) = payload.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid request".into()))
+    })?;
+    let name = ServiceName::try_from(payload.name.as_str()).map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid name".into()))
+    })?;
+    let result = service
+        .create(
+            UserId::new(actor),
+            ClinicId::new(clinic_id),
+            name,
+            payload.duration_minutes,
+            payload.price_cents,
+        )
+        .await
+        .map_err(ClinicApiError::Application)?;
+    Ok((StatusCode::CREATED, Json(service_response(result))))
+}
+
+async fn update_service(
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedServiceService>>,
+    identity: AuthenticatedIdentity,
+    payload: Result<Json<ServiceDetailsRequest>, JsonRejection>,
+) -> Result<Json<ServiceResponse>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path((clinic_id, service_id)) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    let Json(payload) = payload.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid request".into()))
+    })?;
+    let name = ServiceName::try_from(payload.name.as_str()).map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid name".into()))
+    })?;
+    service
+        .update(
+            UserId::new(actor),
+            ClinicId::new(clinic_id),
+            ServiceId::new(service_id),
+            name,
+            payload.duration_minutes,
+            payload.price_cents,
+        )
+        .await
+        .map(service_response)
+        .map(Json)
+        .map_err(ClinicApiError::Application)
+}
+
+async fn deactivate_service(
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedServiceService>>,
+    identity: AuthenticatedIdentity,
+    body: Result<String, StringRejection>,
+) -> Result<Json<ServiceResponse>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    parse_professional_empty_mutation(body).await?;
+    let Path((clinic_id, service_id)) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    service
+        .deactivate(
+            UserId::new(actor),
+            ClinicId::new(clinic_id),
+            ServiceId::new(service_id),
+        )
+        .await
+        .map(service_response)
+        .map(Json)
+        .map_err(ClinicApiError::Application)
+}
+
+async fn reactivate_service(
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedServiceService>>,
+    identity: AuthenticatedIdentity,
+    body: Result<String, StringRejection>,
+) -> Result<Json<ServiceResponse>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    parse_professional_empty_mutation(body).await?;
+    let Path((clinic_id, service_id)) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    service
+        .reactivate(
+            UserId::new(actor),
+            ClinicId::new(clinic_id),
+            ServiceId::new(service_id),
+        )
+        .await
+        .map(service_response)
+        .map(Json)
+        .map_err(ClinicApiError::Application)
+}
+
+#[derive(Deserialize)]
+struct AssociationQuery {
+    limit: Option<i64>,
+    cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+struct AssociationPageResponse {
+    items: Vec<Uuid>,
+    next_cursor: Option<String>,
+}
+
+fn association_cursor(value: &str) -> Result<AssociationCursor, ClinicApplicationError> {
+    let id = Uuid::parse_str(value)
+        .map_err(|_| ClinicApplicationError::Validation("invalid cursor".into()))?;
+    if id.is_nil() {
+        return Err(ClinicApplicationError::Validation("invalid cursor".into()));
+    }
+    Ok(AssociationCursor { id })
+}
+
+fn association_next_cursor(cursor: Option<AssociationCursor>) -> Option<String> {
+    cursor.map(|value| value.id.to_string())
+}
+
+fn association_query(
+    query: Result<Query<AssociationQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<(u32, Option<AssociationCursor>), ClinicApiError> {
+    let Query(query) = query.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid query".into()))
+    })?;
+    let limit = u32::try_from(query.limit.unwrap_or(50)).map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid limit".into()))
+    })?;
+    let cursor = query
+        .cursor
+        .as_deref()
+        .map(association_cursor)
+        .transpose()
+        .map_err(ClinicApiError::Application)?;
+    Ok((limit, cursor))
+}
+
+async fn list_associated_services(
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedProfessionalServiceAssociationService>>,
+    identity: AuthenticatedIdentity,
+    query: Result<Query<AssociationQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<AssociationPageResponse>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path((clinic_id, professional_id)) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    let (limit, cursor) = association_query(query)?;
+    let page = service
+        .list_services(
+            UserId::new(actor),
+            ClinicId::new(clinic_id),
+            ProfessionalId::new(professional_id),
+            limit,
+            cursor,
+        )
+        .await
+        .map_err(ClinicApiError::Application)?;
+    Ok(Json(AssociationPageResponse {
+        items: page.items,
+        next_cursor: association_next_cursor(page.next_cursor),
+    }))
+}
+
+async fn list_associated_professionals(
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedProfessionalServiceAssociationService>>,
+    identity: AuthenticatedIdentity,
+    query: Result<Query<AssociationQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<AssociationPageResponse>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path((clinic_id, service_id)) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    let (limit, cursor) = association_query(query)?;
+    let page = service
+        .list_professionals(
+            UserId::new(actor),
+            ClinicId::new(clinic_id),
+            ServiceId::new(service_id),
+            limit,
+            cursor,
+        )
+        .await
+        .map_err(ClinicApiError::Application)?;
+    Ok(Json(AssociationPageResponse {
+        items: page.items,
+        next_cursor: association_next_cursor(page.next_cursor),
+    }))
+}
+
+async fn assign_association(
+    path: Result<Path<(Uuid, Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedProfessionalServiceAssociationService>>,
+    identity: AuthenticatedIdentity,
+    body: Result<String, StringRejection>,
+) -> Result<StatusCode, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    parse_professional_empty_mutation(body).await?;
+    let Path((clinic_id, professional_id, service_id)) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    service
+        .assign(
+            UserId::new(actor),
+            ClinicId::new(clinic_id),
+            ProfessionalId::new(professional_id),
+            ServiceId::new(service_id),
+        )
+        .await
+        .map_err(ClinicApiError::Application)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_association(
+    path: Result<Path<(Uuid, Uuid, Uuid)>, PathRejection>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<GuardedProfessionalServiceAssociationService>>,
+    identity: AuthenticatedIdentity,
+    body: Result<String, StringRejection>,
+) -> Result<StatusCode, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    parse_professional_empty_mutation(body).await?;
+    let Path((clinic_id, professional_id, service_id)) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    service
+        .remove(
+            UserId::new(actor),
+            ClinicId::new(clinic_id),
+            ProfessionalId::new(professional_id),
+            ServiceId::new(service_id),
+        )
+        .await
+        .map_err(ClinicApiError::Application)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn get_profile(

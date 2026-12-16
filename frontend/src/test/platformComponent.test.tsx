@@ -30,7 +30,9 @@ function mount(onPublicationChanged?: (clinic: AdminClinic) => Promise<void> | v
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  root.render(createElement(PlatformAdministration, { ready: true, onPublicationChanged }));
+  act(() =>
+    root.render(createElement(PlatformAdministration, { ready: true, onPublicationChanged })),
+  );
   return { root, container };
 }
 function deferred<T>() {
@@ -43,7 +45,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 function rerender(root: ReturnType<typeof createRoot>) {
-  root.render(createElement(PlatformAdministration, { ready: true }));
+  act(() => root.render(createElement(PlatformAdministration, { ready: true })));
 }
 function fillForm(container: HTMLElement) {
   const values = ["Old clinic", "old-clinic", "UTC"];

@@ -11,6 +11,11 @@ use bookflow_backend::{
     identity::PostgresIdentityRepository,
     persistence::PostgresAppointmentRepository,
     platform_administration::PlatformAdministrationService,
+    professional_account_persistence::GuardedProfessionalAccountService,
+    professional_persistence::GuardedProfessionalService,
+    professional_service_persistence::GuardedProfessionalServiceAssociationService,
+    schedule_persistence::GuardedScheduleService,
+    service_persistence::GuardedServiceService,
 };
 use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
@@ -37,7 +42,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(PostgresClinicMembershipRepository::new(pool.clone())),
         Arc::new(PostgresGuardedMembershipMutationAdapter::new(pool.clone())),
     ));
-    let app = bookflow_backend::http::router_with_platform(
+    let app = bookflow_backend::http::router_with_platform_and_professionals_and_services_and_associations_and_schedule(
         Arc::new(PostgresAppointmentRepository::new(pool.clone())),
         Arc::new(PostgresIdentityRepository::new(pool.clone())),
         AuthConfig {
@@ -51,6 +56,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         clinic_service,
         Arc::new(PlatformAdministrationService::new(pool.clone())),
+        Arc::new(GuardedProfessionalService::new(pool.clone())),
+        Arc::new(GuardedServiceService::new(pool.clone())),
+        Arc::new(GuardedProfessionalServiceAssociationService::new(pool.clone())),
+        Arc::new(GuardedScheduleService::new(pool.clone())),
+        Arc::new(GuardedProfessionalAccountService::new(pool.clone())),
     );
     let listener = tokio::net::TcpListener::bind(config.bind_address).await?;
     axum::serve(listener, app).await?;

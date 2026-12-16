@@ -7,7 +7,7 @@ use bookflow_backend::{
     persistence::PostgresAppointmentRepository,
     platform_administration::PlatformAdministrationService,
 };
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, TimeZone, Utc};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use uuid::Uuid;
 
@@ -109,13 +109,22 @@ async fn fixture(pool: &PgPool) -> (BookingRequest, Uuid) {
         .bind(service_id).bind(clinic_id).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO professional_services (professional_id, clinic_id, service_id) VALUES ($1, $2, $3)")
         .bind(professional_id).bind(clinic_id).bind(service_id).execute(pool).await.unwrap();
+    let starts_at = {
+        let today = Utc::now().date_naive();
+        let days = (4 + 7 - today.weekday().num_days_from_sunday()) % 7 + 7;
+        Utc.from_utc_datetime(
+            &(today + chrono::Duration::days(i64::from(days)))
+                .and_hms_opt(14, 0, 0)
+                .unwrap(),
+        )
+    };
     (
         BookingRequest {
             clinic_id,
             patient_id,
             professional_id,
             service_id,
-            starts_at: Utc.with_ymd_and_hms(2027, 1, 7, 14, 0, 0).unwrap(),
+            starts_at,
         },
         clinic_id,
     )
@@ -125,6 +134,8 @@ async fn fixture(pool: &PgPool) -> (BookingRequest, Uuid) {
 async fn concurrent_overlapping_bookings_are_rejected_by_postgres() {
     let pool = test_pool().await;
     let (request, clinic_id) = fixture(&pool).await;
+    sqlx::query("INSERT INTO professional_schedules (id, professional_id, day_of_week, start_time, end_time) VALUES ($1,$2,4,'13:00','17:00')")
+        .bind(Uuid::new_v4()).bind(request.professional_id).execute(&pool).await.unwrap();
     let first = Arc::new(PostgresAppointmentRepository::new(pool.clone()));
     let second = Arc::new(PostgresAppointmentRepository::new(pool.clone()));
     let ends_at = request.starts_at + chrono::Duration::minutes(30);
@@ -151,6 +162,8 @@ async fn concurrent_overlapping_bookings_are_rejected_by_postgres() {
 async fn adjacent_and_cancelled_intervals_are_available_while_completed_intervals_are_not() {
     let pool = test_pool().await;
     let (request, _) = fixture(&pool).await;
+    sqlx::query("INSERT INTO professional_schedules (id, professional_id, day_of_week, start_time, end_time) VALUES ($1,$2,4,'13:00','17:00')")
+        .bind(Uuid::new_v4()).bind(request.professional_id).execute(&pool).await.unwrap();
     let repository = PostgresAppointmentRepository::new(pool.clone());
     let end = request.starts_at + chrono::Duration::minutes(30);
     repository.create(request.clone(), end).await.unwrap();
@@ -190,7 +203,7 @@ async fn availability_uses_schedule_duration_and_gist_occupancy() {
             &format!("test-clinic-{clinic_id}"),
             request.professional_id,
             request.service_id,
-            "2027-01-07",
+            &request.starts_at.date_naive().to_string(),
         )
         .await
         .unwrap();
@@ -207,7 +220,7 @@ async fn availability_uses_schedule_duration_and_gist_occupancy() {
             &format!("test-clinic-{clinic_id}"),
             request.professional_id,
             request.service_id,
-            "2027-01-07",
+            &request.starts_at.date_naive().to_string(),
         )
         .await
         .unwrap();
@@ -227,7 +240,13 @@ async fn booking_rejects_inactive_resources_and_crossing_local_midnight() {
         .bind(Uuid::new_v4()).bind(request.professional_id).execute(&pool).await.unwrap();
     let repo = PostgresAppointmentRepository::new(pool.clone());
     let crossing = BookingRequest {
-        starts_at: Utc.with_ymd_and_hms(2027, 1, 7, 23, 45, 0).unwrap(),
+        starts_at: Utc.from_utc_datetime(
+            &request
+                .starts_at
+                .date_naive()
+                .and_hms_opt(23, 45, 0)
+                .unwrap(),
+        ),
         ..request.clone()
     };
     assert!(matches!(
@@ -435,33 +454,24 @@ async fn availability_filters_past_slots_using_utc_across_clinic_timezones() {
         .unwrap();
     sqlx::query("INSERT INTO professional_schedules (id, professional_id, day_of_week, start_time, end_time) VALUES ($1,$2,4,'09:00','16:00')")
         .bind(Uuid::new_v4()).bind(request.professional_id).execute(&pool).await.unwrap();
-    let repo = PostgresAppointmentRepository::with_clock(
-        pool,
-        Arc::new(FixedClock(
-            Utc.with_ymd_and_hms(2027, 1, 7, 15, 0, 0).unwrap(),
-        )),
-    );
+    let fixed_now = request.starts_at + chrono::Duration::hours(1);
+    let repo = PostgresAppointmentRepository::with_clock(pool, Arc::new(FixedClock(fixed_now)));
     let today = repo
         .availability(
             &format!("test-clinic-{clinic_id}"),
             request.professional_id,
             request.service_id,
-            "2027-01-07",
+            &request.starts_at.date_naive().to_string(),
         )
         .await
         .unwrap();
-    assert!(
-        today
-            .slots
-            .iter()
-            .all(|slot| { slot.starts_at > Utc.with_ymd_and_hms(2027, 1, 7, 15, 0, 0).unwrap() })
-    );
+    assert!(today.slots.iter().all(|slot| slot.starts_at > fixed_now));
     let previous = repo
         .availability(
             &format!("test-clinic-{clinic_id}"),
             request.professional_id,
             request.service_id,
-            "2027-01-06",
+            &(request.starts_at.date_naive() - chrono::Duration::days(1)).to_string(),
         )
         .await
         .unwrap();
@@ -472,6 +482,8 @@ async fn availability_filters_past_slots_using_utc_across_clinic_timezones() {
 async fn concurrent_bookings_for_different_professionals_succeed() {
     let pool = test_pool().await;
     let (first, clinic_id) = fixture(&pool).await;
+    sqlx::query("INSERT INTO professional_schedules (id, professional_id, day_of_week, start_time, end_time) VALUES ($1,$2,4,'13:00','17:00')")
+        .bind(Uuid::new_v4()).bind(first.professional_id).execute(&pool).await.unwrap();
 
     let second_professional = Uuid::new_v4();
 
@@ -494,6 +506,16 @@ async fn concurrent_bookings_for_different_professionals_succeed() {
     .bind(second_professional)
     .bind(clinic_id)
     .bind(first.service_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO professional_schedules \
+         (id, professional_id, day_of_week, start_time, end_time) \
+         VALUES ($1, $2, 4, '13:00', '17:00')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(second_professional)
     .execute(&pool)
     .await
     .unwrap();
@@ -527,6 +549,8 @@ async fn concurrent_bookings_for_different_professionals_succeed() {
 async fn existing_confirmed_booking_rejects_overlapping_insert() {
     let pool = test_pool().await;
     let (request, clinic_id) = fixture(&pool).await;
+    sqlx::query("INSERT INTO professional_schedules (id, professional_id, day_of_week, start_time, end_time) VALUES ($1,$2,4,'13:00','17:00')")
+        .bind(Uuid::new_v4()).bind(request.professional_id).execute(&pool).await.unwrap();
     let repo = PostgresAppointmentRepository::new(pool.clone());
 
     let end = request.starts_at + chrono::Duration::minutes(30);

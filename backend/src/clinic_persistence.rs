@@ -13,6 +13,7 @@ use crate::{
     clinic_application::{ClinicApplicationError, GuardedMembershipMutationPort},
     clinic_authorization::{Permission, authorize_membership_change, authorize_permission},
     identity::UserId,
+    professional_account_persistence::{insert_membership_audit, unlink_for_membership_change},
 };
 
 pub type RepositoryFuture<'a, T> =
@@ -54,7 +55,7 @@ pub enum ClinicPersistenceError {
     Database(#[source] sqlx::Error),
 }
 
-fn classify_sqlx_error(source: sqlx::Error) -> ClinicPersistenceError {
+pub(crate) fn classify_sqlx_error(source: sqlx::Error) -> ClinicPersistenceError {
     let code = source.as_database_error().and_then(|error| error.code());
     let constraint = source
         .as_database_error()
@@ -178,9 +179,24 @@ impl GuardedMembershipMutationPort for PostgresGuardedMembershipMutationAdapter 
                 proposed,
             )
             .map_err(|_| ClinicApplicationError::Forbidden)?;
+            let effective = current.as_ref() != Some(proposed);
             persist_membership_in_transaction(&mut tx, proposed)
                 .await
                 .map_err(ClinicApplicationError::from)?;
+            if effective {
+                unlink_for_membership_change(
+                    &mut tx,
+                    actor_user_id,
+                    proposed.clinic_id(),
+                    current.as_ref(),
+                    proposed,
+                )
+                .await
+                .map_err(ClinicApplicationError::from)?;
+                insert_membership_audit(&mut tx, actor_user_id, proposed, current.as_ref())
+                    .await
+                    .map_err(ClinicApplicationError::from)?;
+            }
             tx.commit().await.map_err(map_application_error)?;
             Ok(proposed.clone())
         })
@@ -488,10 +504,36 @@ impl ClinicMembershipRepository for PostgresClinicMembershipRepository {
                 .await
                 .map_err(classify_sqlx_error)?
                 .ok_or(ClinicPersistenceError::NotFound)?;
+            ensure_raw_save_preserves_linkage(&mut tx, membership).await?;
             persist_membership_in_transaction(&mut tx, membership).await?;
             tx.commit().await.map_err(classify_sqlx_error)
         })
     }
+}
+
+async fn ensure_raw_save_preserves_linkage(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    proposed: &ClinicMembership,
+) -> Result<(), ClinicPersistenceError> {
+    let removes_professional_eligibility = proposed.status() != MembershipStatus::Active
+        || !proposed.roles().contains(&ClinicRole::Professional);
+    if !removes_professional_eligibility {
+        return Ok(());
+    }
+    let linked: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM professional_account_links WHERE clinic_id=$1 AND user_id=$2)",
+    )
+    .bind(proposed.clinic_id().as_uuid())
+    .bind(proposed.user_id().as_uuid())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(classify_sqlx_error)?;
+    if linked {
+        return Err(ClinicPersistenceError::Integrity(
+            "raw membership persistence cannot revoke Professional eligibility for a linked account; use the guarded mutation path".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

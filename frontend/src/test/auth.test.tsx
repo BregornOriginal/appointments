@@ -42,7 +42,7 @@ function response(status: number, userId = "11111111-1111-4111-8111-111111111111
 function mount(strict = false) {
   const root = createRoot(document.createElement("div"));
   const child = createElement(AuthProvider, null, createElement(Probe));
-  root.render(strict ? createElement(StrictMode, null, child) : child);
+  act(() => root.render(strict ? createElement(StrictMode, null, child) : child));
   return root;
 }
 
