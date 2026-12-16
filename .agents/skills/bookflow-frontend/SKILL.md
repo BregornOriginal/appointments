@@ -8,7 +8,7 @@ description: >-
 
 # BookFlow Frontend Skill (React + TypeScript + Tailwind CSS + Jest)
 
-Before editing frontend code, read the shared domain rules in [domain-rules.md](../../references/domain-rules.md) and the API contracts in [architecture.md](../../../docs/architecture.md).
+Before editing frontend code, read the shared domain rules in [domain-rules.md](../../rules/domain-rules.md) and the API contracts in [architecture.md](../../../docs/architecture.md).
 
 ## Architecture & Directory Conventions
 - Application lives in `frontend/` using React, TypeScript (strict mode), Tailwind CSS, Vite for bundling/dev server, and Jest for unit tests.

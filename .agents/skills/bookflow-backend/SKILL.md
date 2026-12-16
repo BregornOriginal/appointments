@@ -8,7 +8,7 @@ description: >-
 
 # BookFlow Backend Skill (Ruby on Rails API + RSpec)
 
-Before making backend changes, read the shared domain rules in [domain-rules.md](../../references/domain-rules.md) and the API contracts in [architecture.md](../../../docs/architecture.md).
+Before making backend changes, read the shared domain rules in [domain-rules.md](../../rules/domain-rules.md) and the API contracts in [architecture.md](../../../docs/architecture.md).
 
 ## Architecture Conventions
 - Rails API-only application located in `backend/`, versioned under `/api/v1`.

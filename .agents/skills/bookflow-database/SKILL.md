@@ -8,7 +8,7 @@ description: >-
 
 # BookFlow Database Skill (PostgreSQL)
 
-Before changing schema or migrations, read the shared domain rules in [domain-rules.md](../../references/domain-rules.md) and the ER diagram in [architecture.md](../../../docs/architecture.md).
+Before changing schema or migrations, read the shared domain rules in [domain-rules.md](../../rules/domain-rules.md) and the ER diagram in [architecture.md](../../../docs/architecture.md).
 
 ## Schema & Integrity Rules
 - Use PostgreSQL `timestamptz` (`t.timestamptz`) for all instant columns (`starts_at`, `ends_at`).

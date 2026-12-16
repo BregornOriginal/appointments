@@ -2,7 +2,7 @@
 
 BookFlow is a multi-clinic appointment management application built with **Ruby on Rails (API-only)**, **PostgreSQL**, **RSpec**, **React**, **TypeScript**, **Tailwind CSS**, and **Jest**.
 
-Shared domain invariants are maintained in [`.agents/references/domain-rules.md`](../.agents/references/domain-rules.md).
+Shared domain invariants are maintained in [`.agents/rules/domain-rules.md`](../.agents/rules/domain-rules.md).
 
 ---
 
@@ -12,7 +12,7 @@ Shared domain invariants are maintained in [`.agents/references/domain-rules.md`
 appointments/
 ├── AGENTS.md
 ├── .agents/
-│   ├── references/domain-rules.md
+│   ├── rules/domain-rules.md
 │   └── skills/
 │       ├── bookflow-backend/SKILL.md
 │       ├── bookflow-database/SKILL.md

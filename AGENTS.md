@@ -18,7 +18,7 @@
 
 ## Project Skills & References
 Consult the shared domain rules and local skills before working on a specific area:
-- Shared domain rules: `.agents/references/domain-rules.md`
+- Shared domain rules: `.agents/rules/domain-rules.md`
 - Architecture overview: `docs/architecture.md`
 - Backend skill: `.agents/skills/bookflow-backend/SKILL.md`
 - Database skill: `.agents/skills/bookflow-database/SKILL.md`
