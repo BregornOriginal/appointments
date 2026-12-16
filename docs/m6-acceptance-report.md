@@ -9,9 +9,9 @@ running at [http://localhost:8083](http://localhost:8083), with Keycloak at
 [http://localhost:8183](http://localhost:8183), realm `bookflow-local`, and
 database volume `bookflow_m6_uat_postgres_data`.
 
-Decision: ready for final pre-commit review, but not yet ready to claim remote
-CI or independent browser evidence. No commit or push is authorized by this
-report.
+Decision: M6 is ready for independent final milestone acceptance. Remote CI
+passed for the exact published commit; independent browser evidence remains
+operator-reported and is not inferred from screenshots.
 
 ## Automated evidence
 
@@ -88,8 +88,12 @@ partial-coverage limitations where applicable.
   assertions, and no explicit bounded final join timeout.
 - Clinic-selector exclusivity is confirmed by the operator; screenshots remain
   separate from backend authorization evidence.
-- Remote CI, coverage, Cargo Audit, and Cargo Deny have not been run here.
+- Remote CI run 49934668128 passed for commit
+  `452849aaf5ddd91f5608c640a422afc718d0846d`.
 
-The GitHub Actions workflow defines backend/frontend coverage, Cargo Audit, and
-Cargo Deny advisories, bans, licenses, and sources. No new security exception
-or policy weakening was introduced. README and LICENSE were preserved.
+Remote coverage from the run was backend regions 87.11%, functions 77.60%,
+and lines 90.15%; frontend statements 78.53%, branches 70.88%, functions
+77.21%, and lines 81.96%. Backend regression, frontend regression, backend
+release build, Cargo Audit, and Cargo Deny advisories/bans/licenses/sources
+all passed. No new security exception or policy weakening was introduced.
+README and LICENSE were preserved.

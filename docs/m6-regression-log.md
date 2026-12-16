@@ -104,7 +104,7 @@ The complete backend command used was the serial command above with
 without an explicit test-thread setting, so remote CI remains independent
 evidence and may exercise different parallel resource pressure. The workflow
 also runs frontend coverage, `cargo llvm-cov`, `cargo-audit`, and Cargo Deny;
-those remain pending remote verification here.
+those were subsequently verified in the M6.7-E.2 run below.
 
 ## M6.7-FIX corrective candidate review
 
@@ -202,3 +202,20 @@ disposable PostgreSQL 17 container, which was removed afterward.
 The workflow configuration confirms remote backend coverage via
 `cargo llvm-cov`, frontend coverage, `cargo-audit`, and Cargo Deny advisories,
 bans, licenses, and sources. No remote run was executed or claimed here.
+
+## M6.7-E.2 remote CI acceptance
+
+The exact pushed commit `452849aaf5ddd91f5608c640a422afc718d0846d` completed
+GitHub Actions Quality run [49934668128](https://github.com/BregornOriginal/appointments/actions/runs/49934668128)
+with overall conclusion `success`. The workflow head SHA matched the pushed
+commit and every configured job passed: `backend-quality`,
+`frontend-quality`, `cargo-audit`, `cargo-deny-advisories`,
+`cargo-deny-bans`, `cargo-deny-licenses`, and `cargo-deny-sources`.
+
+Remote backend coverage was 87.11% regions, 77.60% functions, and 90.15%
+lines. Remote frontend coverage was 78.53% statements, 70.88% branches,
+77.21% functions, and 81.96% lines. The backend regression, frontend
+regression, backend release build, Cargo Audit, and all Cargo Deny checks
+passed. The local executable inventory remains 386 Rust tests and 103
+frontend tests; the remote job completed the corresponding regression steps
+successfully, while its logs did not expose a separate aggregate count.
