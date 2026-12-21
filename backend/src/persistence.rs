@@ -1,7 +1,8 @@
 use std::{future::Future, pin::Pin};
 
-use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
-use sqlx::{PgPool, Row, postgres::PgDatabaseError};
+use chrono::{Datelike, NaiveDate, NaiveTime, Timelike, Utc};
+use serde_json::{Value, json};
+use sqlx::{PgPool, Postgres, QueryBuilder, Row, Transaction, postgres::PgDatabaseError};
 use uuid::Uuid;
 
 use crate::{
@@ -10,9 +11,97 @@ use crate::{
         Appointment, AppointmentStatus, Availability, BookingRequest, ClinicDetail, ClinicSummary,
         Clock, DomainError, ProfessionalSummary, ServiceSummary, Slot, SystemClock, booking_end,
     },
+    geographic::{
+        ClinicDirectoryProfile, DirectoryProfileFields, LocalityId, ProtectedDirectoryProfile,
+    },
     profile::PatientProfile,
+    public_directory::{
+        PublicClinicDetail, PublicClinicPage, PublicClinicProfile, PublicClinicSummary,
+        PublicDirectoryQuery, decode_directory_cursor, encode_directory_cursor,
+    },
     temporal,
 };
+
+const NORMALIZED_CLINIC_NAME_SQL: &str = "trim(regexp_replace(translate(regexp_replace(replace(normalize(lower(c.name), NFD), 'ñ', 'ñ'), '[̀-ͯ]', '', 'g'), chr(9)||chr(10)||chr(11)||chr(12)||chr(13)||chr(32)||chr(133)||chr(160)||chr(5760)||chr(8192)||chr(8193)||chr(8194)||chr(8195)||chr(8196)||chr(8197)||chr(8198)||chr(8199)||chr(8200)||chr(8201)||chr(8202)||chr(8232)||chr(8233)||chr(8239)||chr(8287)||chr(12288), repeat(' ', 25)), '[[:space:]]+', ' ', 'g'))";
+
+fn escape_like_literal(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+fn public_summary_from_row(row: &sqlx::postgres::PgRow) -> PublicClinicSummary {
+    PublicClinicSummary {
+        id: row.get("id"),
+        slug: row.get("slug"),
+        name: row.get("name"),
+        timezone: row.get("timezone"),
+        province: row.get("province_name"),
+        locality: row.get("locality_name"),
+        short_description: row.get("short_description"),
+    }
+}
+
+async fn protected_profile_from_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    clinic_id: Uuid,
+) -> Result<Option<ProtectedDirectoryProfile>, DomainError> {
+    let row = sqlx::query("SELECT p.locality_id, l.province_id, province.name AS province_name, l.name AS locality_name, p.address_line, p.postal_code, p.public_phone, p.public_email, p.website_url, p.short_description, p.updated_at FROM clinic_directory_profiles p LEFT JOIN geographic_localities l ON l.id = p.locality_id LEFT JOIN geographic_provinces province ON province.id = l.province_id WHERE p.clinic_id=$1")
+        .bind(clinic_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|_| DomainError::Internal)?;
+    Ok(row.map(|row| ProtectedDirectoryProfile {
+        locality_id: row.get("locality_id"),
+        province_id: row.get("province_id"),
+        province: row.get("province_name"),
+        locality: row.get("locality_name"),
+        address_line: row.get("address_line"),
+        postal_code: row.get("postal_code"),
+        public_phone: row.get("public_phone"),
+        public_email: row.get("public_email"),
+        website_url: row.get("website_url"),
+        short_description: row.get("short_description"),
+        updated_at: row.get("updated_at"),
+    }))
+}
+
+fn contact_changes(
+    old_phone: Option<&str>,
+    old_email: Option<&str>,
+    new_phone: Option<&str>,
+    new_email: Option<&str>,
+) -> Vec<&'static str> {
+    let mut changes = Vec::new();
+    if old_email != new_email {
+        changes.push("public_email");
+    }
+    if old_phone != new_phone {
+        changes.push("public_phone");
+    }
+    changes
+}
+
+fn profile_audit_state(
+    locality_id: Option<&str>,
+    province_id: Option<&str>,
+    address_line: Option<&str>,
+    postal_code: Option<&str>,
+    website_url: Option<&str>,
+    short_description: Option<&str>,
+    contact_changes: Vec<&'static str>,
+) -> Value {
+    json!({
+        "locality_id": locality_id,
+        "province_id": province_id,
+        "address_line": address_line,
+        "postal_code": postal_code,
+        "website_url": website_url,
+        "short_description": short_description,
+        "contact_changes": contact_changes,
+    })
+}
 
 pub struct PostgresAppointmentRepository {
     pool: PgPool,
@@ -29,6 +118,228 @@ impl PostgresAppointmentRepository {
 }
 
 impl AppointmentRepository for PostgresAppointmentRepository {
+    fn replace_directory_profile<'a>(
+        &'a self,
+        clinic_id: Uuid,
+        actor_user_id: Uuid,
+        locality_id: Option<String>,
+        fields: DirectoryProfileFields,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<Option<ProtectedDirectoryProfile>, DomainError>> + Send + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let mut tx = self.pool.begin().await.map_err(|_| DomainError::Internal)?;
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| DomainError::Internal)?;
+            sqlx::query("SELECT coordination_key FROM platform_authority_coordination WHERE coordination_key='global' FOR UPDATE")
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|_| DomainError::Internal)?
+                .ok_or(DomainError::Internal)?;
+            let clinic_exists = sqlx::query("SELECT id FROM clinics WHERE id=$1 FOR UPDATE")
+                .bind(clinic_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|_| DomainError::Internal)?;
+            if clinic_exists.is_none() {
+                return Err(DomainError::NotFound);
+            }
+
+            let is_global_admin: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM global_administrators WHERE user_id=$1 AND status='active')",
+            )
+            .bind(actor_user_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| DomainError::Internal)?;
+            let has_visible_membership: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM clinic_memberships m JOIN clinic_membership_roles r USING (clinic_id,user_id) WHERE m.clinic_id=$1 AND m.user_id=$2 AND m.status='active')",
+            )
+            .bind(clinic_id)
+            .bind(actor_user_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| DomainError::Internal)?;
+            let is_owner: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM clinic_memberships m JOIN clinic_membership_roles r USING (clinic_id,user_id) WHERE m.clinic_id=$1 AND m.user_id=$2 AND m.status='active' AND r.role='owner')",
+            )
+            .bind(clinic_id)
+            .bind(actor_user_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| DomainError::Internal)?;
+            if !is_global_admin && !has_visible_membership {
+                return Err(DomainError::NotFound);
+            }
+            if !is_global_admin && !is_owner {
+                return Err(DomainError::Forbidden);
+            }
+
+            let locality = match locality_id.as_deref() {
+                Some(value) => {
+                    let row = sqlx::query("SELECT l.id, l.province_id, p.name AS province_name, l.name AS locality_name FROM geographic_localities l JOIN geographic_provinces p ON p.id=l.province_id WHERE l.id=$1 AND l.available=TRUE")
+                        .bind(value)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(|_| DomainError::Internal)?
+                        .ok_or(DomainError::InvalidRequest)?;
+                    Some((
+                        row.get::<String, _>("id"),
+                        row.get::<String, _>("province_id"),
+                        row.get::<String, _>("province_name"),
+                        row.get::<String, _>("locality_name"),
+                    ))
+                }
+                None => None,
+            };
+            let locality_value = locality_id
+                .as_deref()
+                .map(LocalityId::try_new)
+                .transpose()
+                .map_err(|_| DomainError::InvalidRequest)?;
+            let candidate =
+                ClinicDirectoryProfile::try_new(clinic_id, locality_value, fields, Utc::now())
+                    .map_err(|_| DomainError::InvalidRequest)?;
+            let old = sqlx::query("SELECT locality_id, address_line, postal_code, public_phone, public_email, website_url, short_description FROM clinic_directory_profiles WHERE clinic_id=$1")
+                .bind(clinic_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|_| DomainError::Internal)?;
+            let old_values = old.as_ref().map(|row| {
+                (
+                    row.get::<Option<String>, _>("locality_id"),
+                    row.get::<Option<String>, _>("address_line"),
+                    row.get::<Option<String>, _>("postal_code"),
+                    row.get::<Option<String>, _>("public_phone"),
+                    row.get::<Option<String>, _>("public_email"),
+                    row.get::<Option<String>, _>("website_url"),
+                    row.get::<Option<String>, _>("short_description"),
+                )
+            });
+            let old_is_equal = old_values.as_ref().is_some_and(|value| {
+                value.0 == candidate.locality_id().map(|id| id.as_str().to_owned())
+                    && value.1.as_deref() == candidate.address_line()
+                    && value.2.as_deref() == candidate.postal_code()
+                    && value.3.as_deref() == candidate.public_phone()
+                    && value.4.as_deref() == candidate.public_email()
+                    && value.5.as_deref() == candidate.website_url()
+                    && value.6.as_deref() == candidate.short_description()
+            });
+            if old_is_equal || (old.is_none() && candidate.is_empty()) {
+                let result = protected_profile_from_tx(&mut tx, clinic_id).await?;
+                tx.commit().await.map_err(|_| DomainError::Internal)?;
+                return Ok(result);
+            }
+
+            let old_province_id =
+                if let Some(Some(old_locality_id)) = old_values.as_ref().map(|v| v.0.clone()) {
+                    sqlx::query_scalar::<_, String>(
+                        "SELECT province_id FROM geographic_localities WHERE id=$1",
+                    )
+                    .bind(old_locality_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|_| DomainError::Internal)?
+                } else {
+                    None
+                };
+            let contacts = contact_changes(
+                old_values.as_ref().and_then(|v| v.3.as_deref()),
+                old_values.as_ref().and_then(|v| v.4.as_deref()),
+                candidate.public_phone(),
+                candidate.public_email(),
+            );
+            let previous_state = old_values.as_ref().map(|value| {
+                profile_audit_state(
+                    value.0.as_deref(),
+                    old_province_id.as_deref(),
+                    value.1.as_deref(),
+                    value.2.as_deref(),
+                    value.5.as_deref(),
+                    value.6.as_deref(),
+                    contacts.clone(),
+                )
+            });
+            if candidate.is_empty() {
+                sqlx::query("DELETE FROM clinic_directory_profiles WHERE clinic_id=$1")
+                    .bind(clinic_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|_| DomainError::Internal)?;
+            } else {
+                sqlx::query("INSERT INTO clinic_directory_profiles (clinic_id, locality_id, address_line, postal_code, public_phone, public_email, website_url, short_description) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (clinic_id) DO UPDATE SET locality_id=EXCLUDED.locality_id,address_line=EXCLUDED.address_line,postal_code=EXCLUDED.postal_code,public_phone=EXCLUDED.public_phone,public_email=EXCLUDED.public_email,website_url=EXCLUDED.website_url,short_description=EXCLUDED.short_description,updated_at=now()")
+                    .bind(clinic_id)
+                    .bind(candidate.locality_id().map(|id| id.as_str()))
+                    .bind(candidate.address_line())
+                    .bind(candidate.postal_code())
+                    .bind(candidate.public_phone())
+                    .bind(candidate.public_email())
+                    .bind(candidate.website_url())
+                    .bind(candidate.short_description())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|_| DomainError::Internal)?;
+            }
+            let resulting_state = if candidate.is_empty() {
+                Value::Null
+            } else {
+                profile_audit_state(
+                    candidate.locality_id().map(|id| id.as_str()),
+                    locality.as_ref().map(|v| v.1.as_str()),
+                    candidate.address_line(),
+                    candidate.postal_code(),
+                    candidate.website_url(),
+                    candidate.short_description(),
+                    contacts,
+                )
+            };
+            sqlx::query("INSERT INTO clinic_operational_audit (actor_user_id, clinic_id, operation, target_type, target_id, previous_state, resulting_state) VALUES ($1,$2,'clinic_directory_profile_replace'::clinic_operational_audit_operation,'clinic_directory_profile',$2,$3,$4)")
+                .bind(actor_user_id)
+                .bind(clinic_id)
+                .bind(previous_state)
+                .bind(resulting_state)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| DomainError::Internal)?;
+            let result = protected_profile_from_tx(&mut tx, clinic_id).await?;
+            tx.commit().await.map_err(|_| DomainError::Internal)?;
+            Ok(result)
+        })
+    }
+
+    fn get_directory_profile<'a>(
+        &'a self,
+        clinic_id: Uuid,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<Option<ProtectedDirectoryProfile>, DomainError>> + Send + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let row = sqlx::query("SELECT p.locality_id, l.province_id, province.name AS province_name, l.name AS locality_name, p.address_line, p.postal_code, p.public_phone, p.public_email, p.website_url, p.short_description, p.updated_at FROM clinic_directory_profiles p LEFT JOIN geographic_localities l ON l.id = p.locality_id LEFT JOIN geographic_provinces province ON province.id = l.province_id WHERE p.clinic_id=$1")
+                .bind(clinic_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|_| DomainError::Internal)?;
+            Ok(row.map(|row| ProtectedDirectoryProfile {
+                locality_id: row.get("locality_id"),
+                province_id: row.get("province_id"),
+                province: row.get("province_name"),
+                locality: row.get("locality_name"),
+                address_line: row.get("address_line"),
+                postal_code: row.get("postal_code"),
+                public_phone: row.get("public_phone"),
+                public_email: row.get("public_email"),
+                website_url: row.get("website_url"),
+                short_description: row.get("short_description"),
+                updated_at: row.get("updated_at"),
+            }))
+        })
+    }
     fn get_profile<'a>(
         &'a self,
         user_id: Uuid,
@@ -112,6 +423,148 @@ impl AppointmentRepository for PostgresAppointmentRepository {
             Ok(ClinicDetail {
                 summary,
                 professionals: ps,
+                services,
+            })
+        })
+    }
+
+    fn list_public_directory<'a>(
+        &'a self,
+        query: PublicDirectoryQuery,
+    ) -> Pin<Box<dyn Future<Output = Result<PublicClinicPage, DomainError>> + Send + 'a>> {
+        Box::pin(async move {
+            let cursor = query
+                .cursor()
+                .map(|cursor| {
+                    decode_directory_cursor(&query, cursor).map_err(|_| DomainError::InvalidRequest)
+                })
+                .transpose()?;
+            let mut statement = QueryBuilder::<Postgres>::new(format!(
+                "SELECT c.id, c.slug, c.name, c.timezone, {NORMALIZED_CLINIC_NAME_SQL} AS normalized_name, p.clinic_id AS profile_clinic_id, p.short_description, l.name AS locality_name, province.name AS province_name FROM clinics c LEFT JOIN clinic_directory_profiles p ON p.clinic_id = c.id LEFT JOIN geographic_localities l ON l.id = p.locality_id LEFT JOIN geographic_provinces province ON province.id = l.province_id WHERE c.publication_status = 'published'"
+            ));
+            if let Some(name) = query.name() {
+                statement
+                    .push(" AND ")
+                    .push(NORMALIZED_CLINIC_NAME_SQL)
+                    .push(" LIKE ")
+                    .push_bind(format!("%{}%", escape_like_literal(name)))
+                    .push(" ESCAPE '\\'");
+            }
+            if let Some(province) = query.province() {
+                statement
+                    .push(" AND l.province_id = ")
+                    .push_bind(province.as_str());
+            }
+            if let Some(locality) = query.locality() {
+                statement.push(" AND l.id = ").push_bind(locality.as_str());
+            }
+            if let Some((normalized_name, id)) = cursor {
+                statement
+                    .push(" AND (")
+                    .push(NORMALIZED_CLINIC_NAME_SQL)
+                    .push(", c.id) > (")
+                    .push_bind(normalized_name)
+                    .push(", ")
+                    .push_bind(id)
+                    .push(")");
+            }
+            statement
+                .push(" ORDER BY normalized_name, c.id LIMIT ")
+                .push_bind(i64::from(query.limit()) + 1);
+            let rows = statement
+                .build()
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|_| DomainError::Internal)?;
+            let has_more = rows.len() > usize::from(query.limit());
+            let rows = rows.into_iter().take(usize::from(query.limit()));
+            let mut items = Vec::new();
+            let mut last_cursor = None;
+            for row in rows {
+                let id = row.get::<Uuid, _>("id");
+                let normalized_name = row.get::<String, _>("normalized_name");
+                last_cursor = Some((normalized_name, id));
+                items.push(public_summary_from_row(&row));
+            }
+            let next_cursor = if has_more {
+                last_cursor
+                    .map(|(name, id)| encode_directory_cursor(&query, &name, id))
+                    .transpose()
+                    .map_err(|_| DomainError::Internal)?
+            } else {
+                None
+            };
+            Ok(PublicClinicPage { items, next_cursor })
+        })
+    }
+
+    fn public_directory_detail<'a>(
+        &'a self,
+        slug: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<PublicClinicDetail, DomainError>> + Send + 'a>> {
+        Box::pin(async move {
+            let row = sqlx::query(&format!(
+                "SELECT c.id, c.slug, c.name, c.timezone, {NORMALIZED_CLINIC_NAME_SQL} AS normalized_name, p.clinic_id AS profile_clinic_id, p.locality_id, p.address_line, p.postal_code, p.website_url, p.short_description, l.name AS locality_name, province.name AS province_name FROM clinics c LEFT JOIN clinic_directory_profiles p ON p.clinic_id = c.id LEFT JOIN geographic_localities l ON l.id = p.locality_id LEFT JOIN geographic_provinces province ON province.id = l.province_id WHERE c.slug = $1 AND c.publication_status = 'published'"
+            ))
+            .bind(slug)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|_| DomainError::Internal)?
+            .ok_or(DomainError::NotFound)?;
+            let summary = public_summary_from_row(&row);
+            let profile = if row.get::<Option<Uuid>, _>("profile_clinic_id").is_some() {
+                Some(PublicClinicProfile {
+                    province: row.get("province_name"),
+                    locality: row.get("locality_name"),
+                    address_line: row.get("address_line"),
+                    postal_code: row.get("postal_code"),
+                    website_url: row.get("website_url"),
+                    short_description: row.get("short_description"),
+                })
+            } else {
+                None
+            };
+            let professionals = sqlx::query_as::<_, (Uuid, String)>(
+                "SELECT id, display_name FROM professionals WHERE clinic_id = $1 AND active ORDER BY display_name, id",
+            )
+            .bind(summary.id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|_| DomainError::Internal)?;
+            let mut public_professionals = Vec::new();
+            for (id, display_name) in professionals {
+                let service_ids = sqlx::query_scalar(
+                    "SELECT service_id FROM professional_services WHERE professional_id = $1 ORDER BY service_id",
+                )
+                .bind(id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|_| DomainError::Internal)?;
+                public_professionals.push(ProfessionalSummary {
+                    id,
+                    display_name,
+                    service_ids,
+                });
+            }
+            let services = sqlx::query_as::<_, (Uuid, String, i32, i32)>(
+                "SELECT id, name, duration_minutes, price_cents FROM services WHERE clinic_id = $1 AND active ORDER BY name, id",
+            )
+            .bind(summary.id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|_| DomainError::Internal)?
+            .into_iter()
+            .map(|(id, name, duration_minutes, price_cents)| ServiceSummary {
+                id,
+                name,
+                duration_minutes,
+                price_cents,
+            })
+            .collect();
+            Ok(PublicClinicDetail {
+                summary,
+                profile,
+                professionals: public_professionals,
                 services,
             })
         })
@@ -505,6 +958,11 @@ where
 mod retry_tests {
     use super::*;
     use std::{collections::VecDeque, future::ready};
+
+    #[test]
+    fn name_search_escapes_like_wildcards_as_literals() {
+        assert_eq!(escape_like_literal(r"100%_\\"), r"100\%\_\\\\");
+    }
 
     fn appointment() -> Appointment {
         Appointment {

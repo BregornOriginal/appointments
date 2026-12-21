@@ -1,0 +1,26 @@
+{
+  "snapshot_id": "georef-v2.0-2026-12-16",
+  "schema_version": 1,
+  "retrieved_at": "2026-12-17T01:08:11.9634629Z",
+  "source": "Servicio Georef – argentina.gob.ar/georef",
+  "source_urls": [
+    "https://apis.datos.gob.ar/georef/api/v2.0/provincias.json",
+    "https://apis.datos.gob.ar/georef/api/v2.0/localidades.json"
+  ],
+  "raw_sha256": {
+    "provincias_json": "1da5632e8e2e3ba642e53e13159c3696126c4c6e2b8055f71a5aee01b8a9a444",
+    "localidades_json": "1513bfeacbcffe535faa552a23e0af39935c97fc2a5dd7767a4a92621f105a74"
+  },
+  "normalized_sha256": {
+    "provinces_json": "c774bbad458f88bd6c6ae363f19252f63f101605f6c218488d8cea30f94fb199",
+    "localities_json": "c0b40ab493b4220fc450038a3f108e706a1fda3b71fcc16b6919ab8608994242"
+  },
+  "record_counts": {
+    "provinces": 24,
+    "localities": 4028
+  },
+  "transformation": "Deterministic projection of official IDs, names, province references, department context and categories; sorted by display name then string ID; display names preserved.",
+  "license": "CC BY 4.0",
+  "attribution": "Servicio Georef – argentina.gob.ar/georef",
+  "modified": true
+}

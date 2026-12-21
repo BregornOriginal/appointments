@@ -4,7 +4,12 @@ use crate::domain::{
     Appointment, Availability, BookingRequest, ClinicDetail, ClinicSummary, DomainError,
     booking_end, ensure_future,
 };
+use crate::geographic::{DirectoryProfileFields, ProtectedDirectoryProfile};
 use crate::profile::PatientProfile;
+use crate::public_directory::{
+    PublicClinicDetail, PublicClinicPage, PublicClinicProfile, PublicClinicSummary,
+    PublicDirectoryQuery,
+};
 
 pub trait PatientProfileRepository: Send + Sync {
     fn get_profile<'a>(
@@ -18,6 +23,29 @@ pub trait PatientProfileRepository: Send + Sync {
 }
 
 pub trait AppointmentRepository: Send + Sync {
+    fn replace_directory_profile<'a>(
+        &'a self,
+        _clinic_id: uuid::Uuid,
+        _actor_user_id: uuid::Uuid,
+        _locality_id: Option<String>,
+        _fields: DirectoryProfileFields,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<Option<ProtectedDirectoryProfile>, DomainError>> + Send + 'a,
+        >,
+    > {
+        Box::pin(async { Err(DomainError::Internal) })
+    }
+    fn get_directory_profile<'a>(
+        &'a self,
+        _clinic_id: uuid::Uuid,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<Option<ProtectedDirectoryProfile>, DomainError>> + Send + 'a,
+        >,
+    > {
+        Box::pin(async { Err(DomainError::Internal) })
+    }
     fn get_profile<'a>(
         &'a self,
         _user_id: uuid::Uuid,
@@ -42,6 +70,61 @@ pub trait AppointmentRepository: Send + Sync {
         &'a self,
         slug: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<ClinicDetail, DomainError>> + Send + 'a>>;
+    fn list_public_directory<'a>(
+        &'a self,
+        query: PublicDirectoryQuery,
+    ) -> Pin<Box<dyn Future<Output = Result<PublicClinicPage, DomainError>> + Send + 'a>> {
+        Box::pin(async move {
+            if query.name().is_some()
+                || query.province().is_some()
+                || query.locality().is_some()
+                || query.cursor().is_some()
+            {
+                return Err(DomainError::InvalidRequest);
+            }
+            let items = self
+                .list_clinics()
+                .await?
+                .into_iter()
+                .take(usize::from(query.limit()))
+                .map(|clinic| PublicClinicSummary {
+                    id: clinic.id,
+                    slug: clinic.slug,
+                    name: clinic.name,
+                    timezone: clinic.timezone,
+                    province: None,
+                    locality: None,
+                    short_description: None,
+                })
+                .collect();
+            Ok(PublicClinicPage {
+                items,
+                next_cursor: None,
+            })
+        })
+    }
+    fn public_directory_detail<'a>(
+        &'a self,
+        slug: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<PublicClinicDetail, DomainError>> + Send + 'a>> {
+        Box::pin(async move {
+            let detail = self.clinic_detail(slug).await?;
+            Ok(PublicClinicDetail {
+                summary: PublicClinicSummary {
+                    id: detail.summary.id,
+                    slug: detail.summary.slug,
+                    name: detail.summary.name,
+                    timezone: detail.summary.timezone,
+                    province: None,
+                    locality: None,
+                    short_description: None,
+                },
+                profile: None::<PublicClinicProfile>,
+                professionals: detail.professionals,
+                services: detail.services,
+            })
+        })
+    }
     fn availability<'a>(
         &'a self,
         slug: &'a str,

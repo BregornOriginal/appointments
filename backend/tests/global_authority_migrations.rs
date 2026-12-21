@@ -5,6 +5,13 @@ use uuid::Uuid;
 
 static ALL_MIGRATIONS: Migrator = sqlx::migrate!();
 
+fn all_migration_versions() -> Vec<i64> {
+    ALL_MIGRATIONS
+        .iter()
+        .map(|migration| migration.version)
+        .collect()
+}
+
 fn migrations_through(version: i64) -> Migrator {
     Migrator {
         migrations: Cow::Owned(
@@ -194,7 +201,8 @@ async fn authority_constraints_and_migration_rerun_are_verified() {
             .fetch_all(&db.pool)
             .await
             .unwrap();
-    assert_eq!(versions, (1..=13).collect::<Vec<_>>());
+    let expected_versions = all_migration_versions();
+    assert_eq!(versions, expected_versions);
     cleanup(db).await;
 }
 
@@ -280,12 +288,16 @@ async fn authority_and_audit_migrations_preserve_existing_application_data() {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(metadata_after.len(), metadata_before.len() + 5);
+    let expected_versions = all_migration_versions();
+    assert_eq!(metadata_after.len(), expected_versions.len());
     assert_eq!(
         &metadata_after[..metadata_before.len()],
         metadata_before.as_slice()
     );
-    assert_eq!(metadata_after.last().map(|row| row.0), Some(13));
+    assert_eq!(
+        metadata_after.last().map(|row| row.0),
+        expected_versions.last().copied()
+    );
     let historical_after_8: (Uuid, String, String, String, String, Uuid, String, String) = sqlx::query_as("SELECT c.id,c.slug,c.name,c.timezone,c.publication_status::text,m.user_id,m.status::text,r.role::text FROM clinics c JOIN clinic_memberships m ON m.clinic_id=c.id JOIN clinic_membership_roles r ON r.clinic_id=m.clinic_id AND r.user_id=m.user_id WHERE c.id=$1").bind(clinic).fetch_one(&pool).await.unwrap();
     assert_eq!(historical_after_8, historical_before);
     pool.close().await;

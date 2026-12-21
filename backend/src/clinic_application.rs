@@ -103,6 +103,14 @@ impl ClinicApplicationService {
             .ok_or(ClinicApplicationError::NotFound)
     }
 
+    pub async fn clinic_exists(&self, clinic_id: ClinicId) -> Result<bool, ClinicApplicationError> {
+        self.clinics
+            .get_by_id(clinic_id)
+            .await
+            .map(|clinic| clinic.is_some())
+            .map_err(ClinicApplicationError::from)
+    }
+
     pub async fn list_authorized_clinic_memberships(
         &self,
         actor_user_id: UserId,

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bookflow_backend::{
     clinic::{ClinicId, ClinicMembership, MembershipStatus, ProfessionalId},
@@ -10,7 +10,7 @@ use bookflow_backend::{
     },
     schedule_persistence::GuardedScheduleService,
 };
-use sqlx::{PgPool, Postgres, Transaction, migrate::Migrator, postgres::PgPoolOptions};
+use sqlx::{PgPool, Postgres, Row, Transaction, migrate::Migrator, postgres::PgPoolOptions};
 use tokio::{
     task::JoinHandle,
     time::{sleep, timeout},
@@ -130,11 +130,90 @@ async fn wait_two(db: &Db, pid: i32, first_app: &str, second_app: &str) -> (i32,
     (first, second)
 }
 
-async fn bounded_join<T>(mut task: JoinHandle<T>, label: &str) -> T {
+async fn failure_diagnostics(db: &Db, label: &str, started: Instant) {
+    eprintln!(
+        "T009.8 diagnostics: label={label:?} elapsed_ms={}",
+        started.elapsed().as_millis()
+    );
+    let sessions = sqlx::query(
+        "SELECT pid, application_name, state, wait_event_type, wait_event, pg_blocking_pids(pid) AS blocking_pids
+         FROM pg_stat_activity WHERE datname=$1 ORDER BY pid",
+    )
+    .bind(&db.name)
+    .fetch_all(&db.admin)
+    .await;
+    match sessions {
+        Ok(rows) => {
+            eprintln!("T009.8 diagnostics: backend_sessions=");
+            for row in rows {
+                let pid: i32 = row.get("pid");
+                let application_name: String = row.get("application_name");
+                let state: Option<String> = row.get("state");
+                let wait_event_type: Option<String> = row.get("wait_event_type");
+                let wait_event: Option<String> = row.get("wait_event");
+                let blocking_pids: Vec<i32> = row.get("blocking_pids");
+                eprintln!(
+                    "  pid={pid} application={application_name:?} state={state:?} wait_event_type={wait_event_type:?} wait_event={wait_event:?} blocking_pids={blocking_pids:?}"
+                );
+            }
+        }
+        Err(error) => eprintln!("T009.8 diagnostics: backend_sessions_error={error:?}"),
+    }
+    let memberships = sqlx::query(
+        "SELECT clinic_id, user_id, status::text AS status
+         FROM clinic_memberships WHERE clinic_id=$1 ORDER BY user_id",
+    )
+    .bind(db.clinic)
+    .fetch_all(&db.pool)
+    .await;
+    match memberships {
+        Ok(rows) => eprintln!(
+            "T009.8 diagnostics: memberships={:?}",
+            rows.iter()
+                .map(|row| {
+                    (
+                        row.get::<Uuid, _>("clinic_id"),
+                        row.get::<Uuid, _>("user_id"),
+                        row.get::<String, _>("status"),
+                    )
+                })
+                .collect::<Vec<_>>()
+        ),
+        Err(error) => eprintln!("T009.8 diagnostics: memberships_error={error:?}"),
+    }
+    let links = sqlx::query(
+        "SELECT clinic_id, professional_id, user_id
+         FROM professional_account_links WHERE clinic_id=$1 ORDER BY professional_id",
+    )
+    .bind(db.clinic)
+    .fetch_all(&db.pool)
+    .await;
+    match links {
+        Ok(rows) => eprintln!(
+            "T009.8 diagnostics: professional_account_links={:?}",
+            rows.iter()
+                .map(|row| {
+                    (
+                        row.get::<Uuid, _>("clinic_id"),
+                        row.get::<Uuid, _>("professional_id"),
+                        row.get::<Uuid, _>("user_id"),
+                    )
+                })
+                .collect::<Vec<_>>()
+        ),
+        Err(error) => eprintln!("T009.8 diagnostics: professional_account_links_error={error:?}"),
+    }
+}
+
+async fn bounded_join<T>(db: &Db, mut task: JoinHandle<T>, label: &str, started: Instant) -> T {
     match timeout(Duration::from_secs(5), &mut task).await {
         Ok(Ok(value)) => value,
-        Ok(Err(error)) => panic!("{label} task failed: {error}"),
+        Ok(Err(error)) => {
+            failure_diagnostics(db, label, started).await;
+            panic!("{label} task failed: {error}");
+        }
         Err(_) => {
+            failure_diagnostics(db, label, started).await;
             task.abort();
             let _ = task.await;
             panic!("{label} task did not complete within the bounded cleanup timeout");
@@ -153,6 +232,7 @@ fn revoked_membership(db: &Db) -> ClinicMembership {
 }
 
 async fn run_iteration_a(db: &Db) {
+    let started = Instant::now();
     let (control_tx, control_pid) = control(db).await;
     let membership_pool = app_pool(db, "m65d-membership-a").await;
     let linkage_pool = app_pool(db, "m65d-link-a").await;
@@ -175,8 +255,8 @@ async fn run_iteration_a(db: &Db) {
     let (_first_pid, _second_pid) =
         wait_two(db, control_pid, "m65d-membership-a", "m65d-link-a").await;
     control_tx.commit().await.unwrap();
-    let membership_result = bounded_join(membership, "membership revocation").await;
-    let linkage_result = bounded_join(linkage, "waiting linkage").await;
+    let membership_result = bounded_join(db, membership, "membership revocation", started).await;
+    let linkage_result = bounded_join(db, linkage, "waiting linkage", started).await;
     assert!(membership_result.is_ok());
     assert!(matches!(
         linkage_result,
@@ -193,6 +273,7 @@ async fn run_iteration_a(db: &Db) {
 }
 
 async fn run_iteration_b(db: &Db) {
+    let started = Instant::now();
     let (control_tx, control_pid) = control(db).await;
     let linkage_pool = app_pool(db, "m65d-link-b").await;
     let membership_pool = app_pool(db, "m65d-membership-b").await;
@@ -215,8 +296,8 @@ async fn run_iteration_b(db: &Db) {
     let (_first_pid, _second_pid) =
         wait_two(db, control_pid, "m65d-link-b", "m65d-membership-b").await;
     control_tx.commit().await.unwrap();
-    let linkage_result = bounded_join(linkage, "linkage").await;
-    let membership_result = bounded_join(membership, "membership revocation").await;
+    let linkage_result = bounded_join(db, linkage, "linkage", started).await;
+    let membership_result = bounded_join(db, membership, "membership revocation", started).await;
     assert!(linkage_result.is_ok());
     assert!(membership_result.is_ok());
     assert_eq!(
@@ -231,6 +312,7 @@ async fn run_iteration_b(db: &Db) {
 }
 
 async fn run_iteration_schedule(db: &Db, read_first: bool) {
+    let started = Instant::now();
     let account = GuardedProfessionalAccountService::new(db.pool.clone());
     account
         .link(db.owner, ClinicId::new(db.clinic), db.first, db.target)
@@ -301,12 +383,20 @@ async fn run_iteration_schedule(db: &Db, read_first: bool) {
         (read_task, revoke_task)
     };
     control_tx.commit().await.unwrap();
-    let read_result = bounded_join(read_task, "own-schedule read").await;
-    let revoke_result = bounded_join(revoke_task, "membership revocation").await;
+    let read_result = bounded_join(db, read_task, "own-schedule read", started).await;
+    let revoke_result = bounded_join(db, revoke_task, "membership revocation", started).await;
     assert!(revoke_result.is_ok());
     if read_first {
+        if read_result.is_err() {
+            eprintln!("T009.8 diagnostics: actual_read_result={read_result:?}");
+            failure_diagnostics(db, "authorized own-schedule read assertion", started).await;
+        }
         assert!(read_result.is_ok());
     } else {
+        if read_result.is_ok() {
+            eprintln!("T009.8 diagnostics: actual_read_result={read_result:?}");
+            failure_diagnostics(db, "revoked own-schedule read assertion", started).await;
+        }
         assert!(read_result.is_err());
     }
     assert!(

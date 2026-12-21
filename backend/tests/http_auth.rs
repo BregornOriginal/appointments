@@ -7,7 +7,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    body::Body,
+    body::{Body, to_bytes},
     extract::State,
     http::{Request, StatusCode},
     routing::get,
@@ -314,6 +314,48 @@ async fn public_catalog_routes_use_the_real_router() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({
+            "items": [{
+                "id": Uuid::nil(),
+                "slug": "demo",
+                "name": "Demo",
+                "timezone": "UTC",
+                "province": null,
+                "locality": null,
+                "short_description": null
+            }],
+            "next_cursor": null
+        })
+    );
+    let detail = app(repo.clone())
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/clinics/demo")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(detail.status(), StatusCode::OK);
+    let detail_body = to_bytes(detail.into_body(), 64 * 1024).await.unwrap();
+    let detail_json: serde_json::Value = serde_json::from_slice(&detail_body).unwrap();
+    assert_eq!(detail_json["summary"]["slug"], "demo");
+    assert_eq!(detail_json["profile"], serde_json::Value::Null);
+    assert!(detail_json["professionals"].is_array());
+    assert!(detail_json["services"].is_array());
+    let invalid = app(repo.clone())
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/clinics?limit=101")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
     let response = app(repo).oneshot(Request::builder().uri("/api/v1/clinics/demo/availability?professional_id=00000000-0000-0000-0000-000000000001&service_id=00000000-0000-0000-0000-000000000002&date=2027-01-07").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 }

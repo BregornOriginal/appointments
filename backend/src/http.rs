@@ -22,8 +22,9 @@ use crate::{
         Professional, ProfessionalId, ProfessionalName, Service, ServiceId, ServiceName,
     },
     clinic_application::{ClinicApplicationError, ClinicApplicationService},
-    domain::{Availability, BookingRequest, ClinicDetail, ClinicSummary},
+    domain::{Availability, BookingRequest},
     error::{ApiError, ClinicApiError},
+    geographic::{DirectoryProfileFields, LocalityId, ProtectedDirectoryProfile, ProvinceId},
     identity::{IdentityError, IdentityRepository, UserId},
     platform_administration::{
         ClinicOwnerView, PlatformAdministrationError, PlatformAdministrationService,
@@ -36,6 +37,9 @@ use crate::{
         AssociationCursor, GuardedProfessionalServiceAssociationService,
     },
     profile::{PatientProfile, PatientProfileInput},
+    public_directory::{
+        PublicClinicDetail, PublicClinicPage, PublicDirectoryCursor, PublicDirectoryQuery,
+    },
     schedule::{DayOfWeek, ProfessionalWeeklySchedule, WeeklyScheduleInterval},
     schedule_persistence::GuardedScheduleService,
     service_persistence::{GuardedServiceService, ServiceCursor},
@@ -78,6 +82,10 @@ fn base_router(repository: Repository) -> Router {
         )
         .route("/api/v1/clinics", get(list_clinics))
         .route("/api/v1/clinics/{slug}", get(get_clinic))
+        .route(
+            "/api/v1/management/clinics/{clinic_id}/directory-profile",
+            get(get_management_directory_profile).put(put_management_directory_profile),
+        )
         .route("/api/v1/clinics/{slug}/availability", get(get_availability))
         .with_state(repository)
 }
@@ -105,6 +113,167 @@ pub fn router_with_clinics(
         .layer(axum::Extension(auth))
         .layer(axum::Extension(identity_repository))
         .layer(axum::Extension(clinic_service))
+}
+
+#[derive(Debug)]
+enum RequiredNullable<T> {
+    Missing,
+    Null,
+    Value(T),
+}
+
+impl<T> Default for RequiredNullable<T> {
+    fn default() -> Self {
+        Self::Missing
+    }
+}
+
+impl<'de, T> Deserialize<'de> for RequiredNullable<T>
+where
+    T: Deserialize<'de>,
+{
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Ok(match Option::<T>::deserialize(deserializer)? {
+            Some(value) => Self::Value(value),
+            None => Self::Null,
+        })
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug)]
+struct DirectoryProfileReplaceRequest {
+    locality_id: RequiredNullable<String>,
+    address_line: RequiredNullable<String>,
+    postal_code: RequiredNullable<String>,
+    public_phone: RequiredNullable<String>,
+    public_email: RequiredNullable<String>,
+    website_url: RequiredNullable<String>,
+    short_description: RequiredNullable<String>,
+}
+
+impl<'de> Deserialize<'de> for DirectoryProfileReplaceRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = DirectoryProfileReplaceRequest;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter
+                    .write_str("an object containing each directory profile field exactly once")
+            }
+
+            fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+            where
+                M: serde::de::MapAccess<'de>,
+            {
+                let mut locality_id = None;
+                let mut address_line = None;
+                let mut postal_code = None;
+                let mut public_phone = None;
+                let mut public_email = None;
+                let mut website_url = None;
+                let mut short_description = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "locality_id" => set_field(&mut locality_id, &mut map, &key)?,
+                        "address_line" => set_field(&mut address_line, &mut map, &key)?,
+                        "postal_code" => set_field(&mut postal_code, &mut map, &key)?,
+                        "public_phone" => set_field(&mut public_phone, &mut map, &key)?,
+                        "public_email" => set_field(&mut public_email, &mut map, &key)?,
+                        "website_url" => set_field(&mut website_url, &mut map, &key)?,
+                        "short_description" => set_field(&mut short_description, &mut map, &key)?,
+                        _ => return Err(serde::de::Error::unknown_field(&key, FIELDS)),
+                    }
+                }
+                Ok(DirectoryProfileReplaceRequest {
+                    locality_id: locality_id.unwrap_or_default(),
+                    address_line: address_line.unwrap_or_default(),
+                    postal_code: postal_code.unwrap_or_default(),
+                    public_phone: public_phone.unwrap_or_default(),
+                    public_email: public_email.unwrap_or_default(),
+                    website_url: website_url.unwrap_or_default(),
+                    short_description: short_description.unwrap_or_default(),
+                })
+            }
+        }
+
+        const FIELDS: &[&str] = &[
+            "locality_id",
+            "address_line",
+            "postal_code",
+            "public_phone",
+            "public_email",
+            "website_url",
+            "short_description",
+        ];
+
+        fn set_field<'de, M>(
+            slot: &mut Option<RequiredNullable<String>>,
+            map: &mut M,
+            key: &str,
+        ) -> Result<(), M::Error>
+        where
+            M: serde::de::MapAccess<'de>,
+        {
+            if slot.is_some() {
+                return Err(serde::de::Error::custom(format!("duplicate field: {key}")));
+            }
+            *slot = Some(map.next_value()?);
+            Ok(())
+        }
+
+        deserializer.deserialize_map(Visitor)
+    }
+}
+
+#[allow(dead_code)]
+impl DirectoryProfileReplaceRequest {
+    fn into_parts(self) -> Result<(Option<String>, DirectoryProfileFields), ()> {
+        let Self {
+            locality_id,
+            address_line,
+            postal_code,
+            public_phone,
+            public_email,
+            website_url,
+            short_description,
+        } = self;
+        let locality_id = required_nullable(locality_id)?;
+        let address_line = required_nullable(address_line)?;
+        let postal_code = required_nullable(postal_code)?;
+        let public_phone = required_nullable(public_phone)?;
+        let public_email = required_nullable(public_email)?;
+        let website_url = required_nullable(website_url)?;
+        let short_description = required_nullable(short_description)?;
+        Ok((
+            locality_id,
+            DirectoryProfileFields {
+                address_line,
+                postal_code,
+                public_phone,
+                public_email,
+                website_url,
+                short_description,
+            },
+        ))
+    }
+}
+
+#[allow(dead_code)]
+fn required_nullable<T>(value: RequiredNullable<T>) -> Result<Option<T>, ()> {
+    match value {
+        RequiredNullable::Missing => Err(()),
+        RequiredNullable::Null => Ok(None),
+        RequiredNullable::Value(value) => Ok(Some(value)),
+    }
 }
 
 pub fn router_with_platform(
@@ -976,6 +1145,97 @@ async fn get_management_clinic(
             ClinicPublicationStatus::Published => "published",
         },
     }))
+}
+
+async fn get_management_directory_profile(
+    path: Result<Path<Uuid>, PathRejection>,
+    State(repository): State<Repository>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Extension(service): Extension<Arc<ClinicApplicationService>>,
+    platform: Option<Extension<Arc<PlatformAdministrationService>>>,
+    identity: AuthenticatedIdentity,
+) -> Result<Json<Option<ProtectedDirectoryProfile>>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path(clinic_id) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    let clinic = ClinicId::new(clinic_id);
+    let locally_authorized = match service
+        .list_authorized_clinic_memberships(UserId::new(actor), clinic)
+        .await
+    {
+        Ok(_) => true,
+        Err(ClinicApplicationError::NotFound | ClinicApplicationError::Forbidden) => false,
+        Err(error) => return Err(ClinicApiError::Application(error)),
+    };
+    let globally_authorized = if locally_authorized {
+        false
+    } else if let Some(Extension(platform)) = platform {
+        platform
+            .current_authority(UserId::new(actor))
+            .await
+            .map_err(|_| ClinicApiError::Internal)?
+            .is_some_and(|authority| authority.is_active())
+    } else {
+        false
+    };
+    if !locally_authorized && !globally_authorized {
+        return Err(ClinicApiError::Application(
+            ClinicApplicationError::NotFound,
+        ));
+    }
+    if !service
+        .clinic_exists(clinic)
+        .await
+        .map_err(ClinicApiError::Application)?
+    {
+        return Err(ClinicApiError::Application(
+            ClinicApplicationError::NotFound,
+        ));
+    }
+    repository
+        .get_directory_profile(clinic_id)
+        .await
+        .map(Json)
+        .map_err(|_| ClinicApiError::Internal)
+}
+
+async fn put_management_directory_profile(
+    path: Result<Path<Uuid>, PathRejection>,
+    State(repository): State<Repository>,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    identity: AuthenticatedIdentity,
+    body: Result<String, StringRejection>,
+) -> Result<Json<Option<ProtectedDirectoryProfile>>, ClinicApiError> {
+    let actor = resolve_clinic_user_id(identity_repository.as_ref(), &identity).await?;
+    let Path(clinic_id) = path.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid path".into()))
+    })?;
+    let body = body.map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid request".into()))
+    })?;
+    let request: DirectoryProfileReplaceRequest = serde_json::from_str(&body).map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid request".into()))
+    })?;
+    let (locality_id, fields) = request.into_parts().map_err(|_| {
+        ClinicApiError::Application(ClinicApplicationError::Validation("invalid request".into()))
+    })?;
+    repository
+        .replace_directory_profile(clinic_id, actor, locality_id, fields)
+        .await
+        .map(Json)
+        .map_err(|error| match error {
+            crate::domain::DomainError::NotFound => {
+                ClinicApiError::Application(ClinicApplicationError::NotFound)
+            }
+            crate::domain::DomainError::Forbidden => {
+                ClinicApiError::Application(ClinicApplicationError::Forbidden)
+            }
+            crate::domain::DomainError::InvalidRequest => ClinicApiError::Application(
+                ClinicApplicationError::Validation("invalid request".into()),
+            ),
+            _ => ClinicApiError::Internal,
+        })
 }
 
 async fn list_management_memberships(
@@ -2020,18 +2280,57 @@ struct AvailabilityQuery {
     date: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublicDirectoryQueryParams {
+    name: Option<String>,
+    province: Option<String>,
+    locality: Option<String>,
+    limit: Option<u16>,
+    cursor: Option<String>,
+}
+
 async fn list_clinics(
     State(repository): State<Repository>,
-) -> Result<Json<Vec<ClinicSummary>>, ApiError> {
-    repository.list_clinics().await.map(Json).map_err(ApiError)
+    query: Result<Query<PublicDirectoryQueryParams>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<PublicClinicPage>, ApiError> {
+    let Query(query) = query.map_err(|_| ApiError(crate::domain::DomainError::InvalidRequest))?;
+    let province = query
+        .province
+        .map(ProvinceId::try_new)
+        .transpose()
+        .map_err(|_| ApiError(crate::domain::DomainError::InvalidRequest))?;
+    let locality = query
+        .locality
+        .map(LocalityId::try_new)
+        .transpose()
+        .map_err(|_| ApiError(crate::domain::DomainError::InvalidRequest))?;
+    let cursor = query
+        .cursor
+        .map(|value| PublicDirectoryCursor::try_from(value.as_str()))
+        .transpose()
+        .map_err(|_| ApiError(crate::domain::DomainError::InvalidRequest))?;
+    let directory_query = PublicDirectoryQuery::new(
+        query.name.as_deref(),
+        province,
+        locality,
+        query.limit,
+        cursor,
+    )
+    .map_err(|_| ApiError(crate::domain::DomainError::InvalidRequest))?;
+    repository
+        .list_public_directory(directory_query)
+        .await
+        .map(Json)
+        .map_err(ApiError)
 }
 
 async fn get_clinic(
     Path(slug): Path<String>,
     State(repository): State<Repository>,
-) -> Result<Json<ClinicDetail>, ApiError> {
+) -> Result<Json<PublicClinicDetail>, ApiError> {
     repository
-        .clinic_detail(&slug)
+        .public_directory_detail(&slug)
         .await
         .map(Json)
         .map_err(ApiError)
@@ -2114,4 +2413,75 @@ async fn resolve_clinic_user_id(
             }
             _ => ClinicApiError::Internal,
         })
+}
+
+#[cfg(test)]
+mod directory_profile_contract_tests {
+    use super::DirectoryProfileReplaceRequest;
+
+    const ALL_FIELDS: &str = r#"{
+        "locality_id":"06441030",
+        "address_line":"Address",
+        "postal_code":"1900",
+        "public_phone":"+54 221 555-0100",
+        "public_email":"clinic@example.test",
+        "website_url":"https://clinic.example.test",
+        "short_description":"Description"
+    }"#;
+
+    #[test]
+    fn accepts_all_seven_fields_and_explicit_nulls() {
+        let request: DirectoryProfileReplaceRequest = serde_json::from_str(ALL_FIELDS).unwrap();
+        assert!(request.into_parts().is_ok());
+        let nulls = r#"{"locality_id":null,"address_line":null,"postal_code":null,"public_phone":null,"public_email":null,"website_url":null,"short_description":null}"#;
+        let request: DirectoryProfileReplaceRequest = serde_json::from_str(nulls).unwrap();
+        let (locality, fields) = request.into_parts().unwrap();
+        assert!(locality.is_none());
+        assert_eq!(fields, crate::geographic::DirectoryProfileFields::default());
+    }
+
+    #[test]
+    fn rejects_each_omitted_field() {
+        for field in [
+            "locality_id",
+            "address_line",
+            "postal_code",
+            "public_phone",
+            "public_email",
+            "website_url",
+            "short_description",
+        ] {
+            let mut value: serde_json::Value = serde_json::from_str(ALL_FIELDS).unwrap();
+            value.as_object_mut().unwrap().remove(field);
+            let request: DirectoryProfileReplaceRequest = serde_json::from_value(value).unwrap();
+            assert!(
+                request.into_parts().is_err(),
+                "field {field} was accepted as omitted"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_duplicates_unknown_forbidden_and_incorrect_types() {
+        assert!(serde_json::from_str::<DirectoryProfileReplaceRequest>(
+            r#"{"locality_id":"1","locality_id":"2","address_line":null,"postal_code":null,"public_phone":null,"public_email":null,"website_url":null,"short_description":null}"#
+        )
+        .is_err());
+        for (index, body) in [
+            format!(r#"{{"province_id":"06",{}}}"#, &ALL_FIELDS[1..]),
+            format!(r#"{{"clinic_id":"{}",{}}}"#, uuid::Uuid::nil(), &ALL_FIELDS[1..]),
+            format!(r#"{{"unknown":"value",{}}}"#, &ALL_FIELDS[1..]),
+            r#"{"locality_id":1,"address_line":null,"postal_code":null,"public_phone":null,"public_email":null,"website_url":null,"short_description":null}"#.into(),
+            "null".into(),
+            "[]".into(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                serde_json::from_str::<DirectoryProfileReplaceRequest>(&body).is_err(),
+                "invalid body case {index} was accepted: {body}"
+            );
+        }
+    }
 }

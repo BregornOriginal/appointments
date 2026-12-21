@@ -197,6 +197,7 @@ async fn catalog_availability_and_authenticated_booking_are_verified_over_http()
     let professional = Uuid::new_v4();
     let service = Uuid::new_v4();
     let patient = Uuid::new_v4();
+    let draft_clinic = Uuid::new_v4();
     let slug = format!("integration-{suffix}");
     let subject = format!("patient-{patient}");
     sqlx::query("INSERT INTO users (id, external_subject) VALUES ($1,$2)")
@@ -207,7 +208,14 @@ async fn catalog_availability_and_authenticated_booking_are_verified_over_http()
         .unwrap();
     sqlx::query("INSERT INTO user_auth_identities (issuer, subject, user_id) VALUES ('bookflow-tests',$1,$2)")
         .bind(&subject).bind(patient).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO clinics (id, slug, name, timezone, publication_status) VALUES ($1,$2,'Integration Clinic','UTC','published')").bind(clinic).bind(&slug).execute(&pool).await.unwrap();
+    let clinic_name = format!("Integration Clinic {suffix}");
+    sqlx::query("INSERT INTO clinics (id, slug, name, timezone, publication_status) VALUES ($1,$2,$3,'UTC','published')").bind(clinic).bind(&slug).bind(&clinic_name).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO clinics (id, slug, name, timezone, publication_status) VALUES ($1,$2,'Draft Integration Clinic','UTC','draft')")
+        .bind(draft_clinic)
+        .bind(format!("draft-{slug}"))
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO professionals (id, clinic_id, display_name, active) VALUES ($1,$2,'Dr. Integration',true)").bind(professional).bind(clinic).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO services (id, clinic_id, name, duration_minutes, price_cents, active) VALUES ($1,$2,'Consultation',30,100,true)").bind(service).bind(clinic).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO professional_services (professional_id, clinic_id, service_id) VALUES ($1,$2,$3)").bind(professional).bind(clinic).bind(service).execute(&pool).await.unwrap();
@@ -231,11 +239,35 @@ async fn catalog_availability_and_authenticated_booking_are_verified_over_http()
     );
 
     let auth_token = token(&subject);
-    assert_eq!(
-        request(app.clone(), "GET", "/api/v1/clinics", None, None)
+    let list = request(
+        app.clone(),
+        "GET",
+        &format!("/api/v1/clinics?name=Integration%20Clinic%20{suffix}&limit=1"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(list.status(), StatusCode::OK);
+    let list_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(list.into_body(), 64 * 1024)
             .await
-            .status(),
-        StatusCode::OK
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        list_json,
+        json!({
+            "items": [{
+                "id": clinic,
+                "slug": slug.clone(),
+                "name": clinic_name,
+                "timezone": "UTC",
+                "province": null,
+                "locality": null,
+                "short_description": null
+            }],
+            "next_cursor": null
+        })
     );
     assert_eq!(
         request(
@@ -248,6 +280,54 @@ async fn catalog_availability_and_authenticated_booking_are_verified_over_http()
         .await
         .status(),
         StatusCode::OK
+    );
+    let detail = request(
+        app.clone(),
+        "GET",
+        &format!("/api/v1/clinics/{slug}"),
+        None,
+        None,
+    )
+    .await;
+    let detail_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(detail.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(detail_json["profile"], serde_json::Value::Null);
+    assert_eq!(detail_json["summary"]["name"], clinic_name);
+    assert_eq!(
+        detail_json["professionals"][0]["display_name"],
+        "Dr. Integration"
+    );
+    assert_eq!(detail_json["services"][0]["name"], "Consultation");
+    let invalid = request(app.clone(), "GET", "/api/v1/clinics?limit=101", None, None).await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let invalid_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(invalid.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(invalid_json["error"]["code"], "invalid_request");
+    assert_eq!(
+        request(
+            app.clone(),
+            "GET",
+            &format!("/api/v1/clinics/draft-{slug}"),
+            None,
+            None,
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(app.clone(), "GET", "/api/v1/clinics/missing", None, None)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
     );
     let availability_uri = format!(
         "/api/v1/clinics/{slug}/availability?professional_id={professional}&service_id={service}&date=2027-01-07"

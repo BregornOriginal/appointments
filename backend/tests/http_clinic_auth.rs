@@ -371,6 +371,22 @@ async fn clinic_router_list_memberships_requires_authentication() {
 async fn clinic_router_change_membership_requires_authentication() {
     assert_eq!(request(app(), "PUT", "/api/v1/management/clinics/00000000-0000-0000-0000-000000000001/memberships/00000000-0000-0000-0000-000000000003", Some(json!({"status":"active","roles":["secretary"]}).to_string()), None).await.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn t003_directory_profile_get_requires_authentication() {
+    assert_eq!(
+        request(
+            app(),
+            "GET",
+            "/api/v1/management/clinics/00000000-0000-0000-0000-000000000001/directory-profile",
+            None,
+            None,
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
 #[tokio::test]
 async fn clinic_router_linked_identity_can_list_own_memberships() {
     let response = request(
