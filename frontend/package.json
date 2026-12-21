@@ -30,7 +30,7 @@
     "eslint": "latest",
     "eslint-plugin-react-hooks": "latest",
     "globals": "latest",
-    "jsdom": "^26.1.0",
+    "jsdom": "27.0.1",
     "postcss": "latest",
     "prettier": "latest",
     "tailwindcss": "3.4.17",
