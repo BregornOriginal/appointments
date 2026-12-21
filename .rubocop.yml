@@ -1,0 +1,14 @@
+Style/Documentation:
+  Enabled: false
+
+Metrics/BlockLength:
+  Exclude:
+    - 'backend/spec/**/*'
+
+Metrics/MethodLength:
+  Exclude:
+    - 'backend/db/migrate/**/*'
+
+Metrics/AbcSize:
+  Exclude:
+    - 'backend/db/migrate/**/*'

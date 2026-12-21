@@ -1,0 +1,27 @@
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Backend (Rails)
+backend/log/*
+backend/tmp/*
+!backend/log/.keep
+!backend/tmp/.keep
+backend/storage/*
+backend/public/assets
+backend/.byebug_history
+
+# Frontend (Node / Vite / Vitest / Playwright)
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+frontend/.vite/
+frontend/.vitest/
+frontend/playwright-report/
+frontend/test-results/
+*.tsbuildinfo
+
+# OS / Editor
+.DS_Store
+Thumbs.db
