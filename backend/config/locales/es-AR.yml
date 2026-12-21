@@ -1,0 +1,5 @@
+es-AR:
+  app:
+    name: "Turnos Kinesiología"
+    health:
+      ok: "ok"

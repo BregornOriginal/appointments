@@ -2,15 +2,28 @@
 
 source 'https://rubygems.org'
 
-ruby '>= 3.3.0'
+ruby '3.4.13'
 
-gem 'bcrypt', '~> 3.1.7'
+# Core Rails API-only baseline (Phase 1.0 target)
+gem 'rails', '~> 8.1.0'
 gem 'pg', '~> 1.5'
-gem 'puma', '~> 6.0'
+gem 'puma', '~> 7.2', '>= 7.2.3'
 gem 'rack-cors', '~> 2.0'
-gem 'rails', '~> 7.1.5'
+gem 'bcrypt', '~> 3.1.7'
+
+# Authentication & authorization foundation (configured in Phase 1.2-1.5)
+gem 'devise', '~> 5.0'
+gem 'pundit', '~> 2.4'
+
 gem 'tzinfo-data', platforms: %i[mingw mswin x64_mingw jruby]
 
+group :development do
+  gem 'letter_opener', '~> 1.10'
+end
+
 group :development, :test do
-  gem 'rspec-rails', '~> 6.1'
+  gem 'rspec-rails', '~> 8.0'
+  gem 'factory_bot_rails', '~> 6.4'
+  gem 'brakeman', '~> 7.0', require: false
+  gem 'bundler-audit', '~> 0.9', require: false
 end
