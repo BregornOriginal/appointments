@@ -48,4 +48,4 @@ flowchart LR
 
 ## Legacy Prototype Transition Note
 
-This repository originated as the initial **BookFlow** prototype (Rails 7.1, token auth, Jest, legacy clinic/appointment models). Legacy components outside Phase 1.0 are preserved untouched for auditability and will be replaced or adapted in their respective phases with explicit authorization.
+This repository originated from the initial **BookFlow** prototype (Rails 7.1, token auth, Jest, initial clinic/appointment models). Duplicate archive directories (`backend/legacy/` and `docs/legacy/`) were removed (preserved in Git history), while existing domain components in `backend/app/` remain in place to be adapted or replaced in their respective roadmap phases.

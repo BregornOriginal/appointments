@@ -16,10 +16,10 @@
     - `npm audit` (after non-force `npm audit fix`) reported 3 remaining vulnerabilities (1 moderate, 2 critical) in dev-only testing dependencies `@vitest/mocker 3.2.7` and `tinypool 1.1.1` (`GHSA-82fw-gwwq-j7x9`, `GHSA-qxg6-89mg-rqv8`, `GHSA-5gmw-xhrv-c9v3`, `GHSA-85c8-ppgw-ccpr`).
     - Remediation: updated `frontend/package.json` to `"vitest": "^5.1.2"` and `"vite": "^6.4.0"` (compatible with Node `22.23.5` and existing `vite 6.4.6`, no Vite major upgrade required, zero overrides, all testing deps strictly in `devDependencies` and excluded from production bundle).
     - Pending WSL2 execution: `npm install`, `npm run typecheck`, `npm run test`, `npm run build`, `npm audit`, `npm audit --omit=dev`, and Playwright E2E smoke test.
-- **Legacy Archival & Cleanup:**
-  - Archived 8 legacy BookFlow migrations, `structure.sql`, and 3 legacy specs to [backend/legacy/bookflow/](../../backend/legacy/bookflow/README.md); archived `docs/architecture.md` to [docs/legacy/bookflow-architecture.md](../legacy/bookflow-architecture.md).
-  - Removed obsolete legacy agent/frontend files (`.agents/rules/domain-rules.md`, `.agents/skills/bookflow-*`, `frontend/jest.config.cjs`, `frontend/postcss.config.js`, `frontend/tailwind.config.js`).
-  - Only `GET /api/v1/health` is routed; legacy BookFlow models/controllers/services and `Auth::TokenService` remain unrouted and inactive.
+- **Legacy Cleanup:**
+  - Removed the `backend/legacy/bookflow/` and `docs/legacy/bookflow-architecture.md` archive copies (previous migrations, `structure.sql`, specs, and initial architecture doc remain preserved in Git history).
+  - Removed obsolete legacy agent/frontend config files (`.agents/rules/domain-rules.md`, `.agents/skills/bookflow-*`, `frontend/jest.config.cjs`, `frontend/postcss.config.js`, `frontend/tailwind.config.js`).
+  - Only `GET /api/v1/health` is routed in Phase 1.0; existing domain models, controllers, serializers, and services in `backend/app/` remain in place to be adapted in their corresponding phases.
 - **Database Isolation:** Configured 4 isolated environments (`development`, `test`, `staging`, `production`) in `backend/config/database.yml` using least-privilege role `appointments_app` (no `SUPERUSER`, `CREATEROLE`, `CREATEDB`, `REPLICATION`, `BYPASSRLS`) and dedicated `appointments_development` / `appointments_test` databases without touching legacy `bookflow_*` databases.
 - **Verified in Sandbox:** Frontend `npm run typecheck`, `npm run test` (Vitest: 3 files / 6 tests), and `npm run build` (Vite 6 + Tailwind CSS 4) all passed; agent governance audit confirmed zero legacy conflicts.
 - **Pending WSL2 Validations (Blocked by Sandbox Isolation):**

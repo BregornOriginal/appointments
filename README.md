@@ -15,7 +15,6 @@ Monorepo for a production-oriented web platform enabling adult patients in Argen
 - **ADRs:** [docs/adr/](./docs/adr/) (`ADR-0001` through `ADR-0013`)
 - **OpenAPI Contract:** [docs/api/openapi.yaml](./docs/api/openapi.yaml)
 - **Roadmap & Phase 1 Plan:** [docs/roadmap.md](./docs/roadmap.md), [docs/implementation/phase-01-iam.md](./docs/implementation/phase-01-iam.md)
-- **Legacy BookFlow Archive:** [backend/legacy/bookflow/README.md](./backend/legacy/bookflow/README.md)
 
 ## Verified Technology Baseline
 
