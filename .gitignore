@@ -12,11 +12,14 @@ backend/storage/*
 backend/public/assets
 backend/.byebug_history
 
-# Frontend (Node / Vite / Jest)
+# Frontend (Node / Vite / Vitest / Playwright)
 frontend/node_modules/
 frontend/dist/
 frontend/coverage/
 frontend/.vite/
+frontend/.vitest/
+frontend/playwright-report/
+frontend/test-results/
 *.tsbuildinfo
 
 # OS / Editor
