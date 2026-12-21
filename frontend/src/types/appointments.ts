@@ -4,11 +4,23 @@ export interface CreateAppointmentRequest {
   service_id: string;
   starts_at: string;
 }
-export interface ClinicSummary {
+export interface PublicClinicSummary {
   id: string;
   slug: string;
   name: string;
   timezone: string;
+  province: string | null;
+  locality: string | null;
+  short_description: string | null;
+}
+export type ClinicSummary = PublicClinicSummary;
+export interface PublicClinicProfile {
+  province: string | null;
+  locality: string | null;
+  address_line: string | null;
+  postal_code: string | null;
+  website_url: string | null;
+  short_description: string | null;
 }
 export interface ServiceItem {
   id: string;
@@ -21,10 +33,23 @@ export interface ProfessionalItem {
   display_name: string;
   service_ids: string[];
 }
-export interface ClinicDetail {
-  summary: ClinicSummary;
+export interface PublicClinicDetail {
+  summary: PublicClinicSummary;
+  profile: PublicClinicProfile | null;
   professionals: ProfessionalItem[];
   services: ServiceItem[];
+}
+export type ClinicDetail = PublicClinicDetail;
+export interface PublicClinicQuery {
+  name?: string;
+  province?: string;
+  locality?: string;
+  limit?: number;
+  cursor?: string;
+}
+export interface PublicClinicPage {
+  items: PublicClinicSummary[];
+  next_cursor: string | null;
 }
 export interface Slot {
   starts_at: string;

@@ -331,6 +331,53 @@ button:disabled {
   border-top: 3px solid #1769aa;
   padding-top: 1rem;
 }
+.catalog-count {
+  margin-top: 0;
+  color: #52657d;
+  font-weight: 650;
+}
+.clinic-card-list {
+  display: grid;
+  gap: 0.8rem;
+}
+.clinic-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem;
+  border: 1px solid #b8d2ee;
+  border-radius: 0.6rem;
+  background: #f8fbff;
+}
+.clinic-card.selected {
+  border-color: #1769aa;
+  box-shadow: 0 0 0 3px rgb(23 105 170 / 18%);
+}
+.clinic-card-content {
+  min-width: 0;
+}
+.clinic-card h3,
+.clinic-card p {
+  margin: 0;
+}
+.clinic-card p + p {
+  margin-top: 0.45rem;
+}
+.clinic-card-location {
+  color: #52657d;
+}
+.clinic-public-profile {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0.85rem;
+  border-left: 4px solid #1769aa;
+  background: #f8fbff;
+}
+.clinic-public-profile h3,
+.clinic-public-profile p {
+  margin: 0;
+}
 .administration-panel section {
   border-top: 1px solid #d7e0ec;
   padding-top: 1rem;
@@ -375,6 +422,13 @@ code {
   }
   .owner-row button {
     margin-left: 0;
+  }
+  .clinic-card {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .clinic-card button {
+    width: 100%;
   }
   .operational-header,
   .operational-clinic-summary {

@@ -4,14 +4,15 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "quality:format": "prettier --check .",
+    "prepare:georef": "node scripts/prepare-georef.mjs",
+    "dev": "npm run prepare:georef && vite",
+    "build": "npm run prepare:georef && tsc --noEmit && vite build",
+    "quality:format": "prettier --check src scripts \"*.json\" \"*.ts\"",
     "quality:format:write": "prettier --write .",
     "quality:lint": "eslint .",
     "quality:security": "npm audit --audit-level=high",
-    "quality:test": "vitest run",
-    "quality:coverage": "vitest run --coverage"
+    "quality:test": "npm run prepare:georef && vitest run",
+    "quality:coverage": "npm run prepare:georef && vitest run --coverage"
   },
   "dependencies": {
     "@vitejs/plugin-react": "latest",

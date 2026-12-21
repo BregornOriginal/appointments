@@ -8,11 +8,13 @@ import {
   getAvailability,
   getClinic,
   listAppointments,
-  listClinics,
+  listClinicsPage,
   getProfile,
   saveProfile,
 } from "../api/client";
 import type { PatientProfileInput } from "../types/profile";
+import { loadGeographicCatalog } from "../georef/catalog";
+import type { GeographicCatalog } from "../georef/catalog";
 import { PlatformAdministration } from "../platform/PlatformAdministration";
 import { OperationalClinicProvider } from "../operational/OperationalClinicContext";
 import { OperationalWorkspace } from "../operational/OperationalWorkspace";
@@ -56,17 +58,41 @@ const provinces = [
   "Tucumán",
   "Otro",
 ];
-import type { Appointment, Availability, ClinicDetail, ClinicSummary } from "../types/appointments";
+import type {
+  Appointment,
+  Availability,
+  ClinicDetail,
+  ClinicSummary,
+  PublicClinicQuery,
+} from "../types/appointments";
 
 type AppointmentState =
   | { status: "idle" | "loading"; items: Appointment[]; error?: undefined }
   | { status: "success"; items: Appointment[]; error?: undefined }
   | { status: "error"; items: Appointment[]; error: string };
 
+type DirectoryFilters = {
+  name: string;
+  province: string;
+  locality: string;
+};
+
+const emptyDirectoryFilters: DirectoryFilters = { name: "", province: "", locality: "" };
+const directoryPageSize = 20;
+
 export function App() {
   const auth = useAuth();
   const { status: authStatus, userId: authUserId, getToken } = auth;
   const [clinics, setClinics] = useState<ClinicSummary[]>([]);
+  const [draftFilters, setDraftFilters] = useState<DirectoryFilters>(emptyDirectoryFilters);
+  const [appliedFilters, setAppliedFilters] = useState<DirectoryFilters>(emptyDirectoryFilters);
+  const [geographicCatalog, setGeographicCatalog] = useState<GeographicCatalog>();
+  const [geographicLoading, setGeographicLoading] = useState(true);
+  const [geographicError, setGeographicError] = useState("");
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [paginationLoading, setPaginationLoading] = useState(false);
+  const [paginationError, setPaginationError] = useState("");
+  const [paginationStopped, setPaginationStopped] = useState(false);
   const [clinic, setClinic] = useState<ClinicDetail>();
   const [slug, setSlug] = useState("");
   const [professional, setProfessional] = useState("");
@@ -85,6 +111,9 @@ export function App() {
   const [platformReady, setPlatformReady] = useState(false);
   const clinicRequest = useRef(0);
   const catalogRequest = useRef(0);
+  const seenCursors = useRef<Set<string>>(new Set());
+  const paginationPendingRef = useRef(false);
+  const deferredCatalogRefreshRef = useRef(false);
   const availabilityRequest = useRef(0);
   const privateGeneration = useRef(0);
   const previousUser = useRef<string | undefined>(undefined);
@@ -228,51 +257,166 @@ export function App() {
       setProfileError(errorText(cause));
     }
   }
+  function resetDirectorySelection() {
+    clinicRequest.current += 1;
+    availabilityRequest.current += 1;
+    setSlug("");
+    setClinic(undefined);
+    setProfessional("");
+    setService("");
+    setAvailability(undefined);
+    setSelectedSlot(undefined);
+  }
+  function validGeographicFilters(filters: DirectoryFilters): boolean {
+    if (!filters.locality) return true;
+    if (!filters.province || !geographicCatalog) return false;
+    return geographicCatalog.localities.some(
+      (locality) => locality.id === filters.locality && locality.province_id === filters.province,
+    );
+  }
+  function queryForFilters(filters: DirectoryFilters, cursor?: string): PublicClinicQuery {
+    return {
+      name: filters.name.trim(),
+      province: filters.province,
+      locality: filters.locality,
+      limit: directoryPageSize,
+      ...(cursor ? { cursor } : {}),
+    };
+  }
+  async function requestDirectoryPage(
+    filters: DirectoryFilters,
+    generation: number,
+    cursor?: string,
+  ) {
+    const isPagination = Boolean(cursor);
+    if (isPagination && paginationPendingRef.current) return;
+    if (isPagination && (!cursor || seenCursors.current.has(cursor))) {
+      if (generation !== catalogRequest.current) return;
+      setPaginationStopped(true);
+      setPaginationError("La paginación recibió un cursor repetido o cíclico.");
+      return;
+    }
+    if (isPagination) {
+      paginationPendingRef.current = true;
+      setPaginationLoading(true);
+    }
+    try {
+      const page = await listClinicsPage(queryForFilters(filters, cursor));
+      if (generation !== catalogRequest.current) return;
+      const pageItems = Array.isArray(page.items) ? page.items : [];
+      const pageCursor = typeof page.next_cursor === "string" ? page.next_cursor : null;
+      const pageHistory = new Set(seenCursors.current);
+      if (cursor) pageHistory.add(cursor);
+      if (cursor && pageCursor && pageHistory.has(pageCursor)) {
+        setPaginationStopped(true);
+        setPaginationError("La paginación recibió un cursor repetido o cíclico.");
+        return;
+      }
+      if (cursor) {
+        seenCursors.current.add(cursor);
+        setClinics((current) => [...current, ...pageItems]);
+      } else {
+        setClinics(pageItems);
+      }
+      setNextCursor(pageCursor);
+      setPaginationError("");
+      setPaginationStopped(false);
+      setLoading(false);
+    } catch (cause) {
+      if (generation !== catalogRequest.current) return;
+      if (isPagination) setPaginationError(errorText(cause));
+      else {
+        setClinics([]);
+        setError(errorText(cause));
+        setLoading(false);
+      }
+    } finally {
+      if (generation === catalogRequest.current && isPagination) {
+        paginationPendingRef.current = false;
+        setPaginationLoading(false);
+      }
+      if (generation === catalogRequest.current && !isPagination) {
+        setPlatformReady(true);
+      }
+    }
+  }
+  async function startDirectorySearch(filters: DirectoryFilters) {
+    const normalized = { ...filters, name: filters.name.trim() };
+    if (!validGeographicFilters(normalized)) {
+      setError("Seleccioná una localidad válida para la provincia elegida.");
+      return;
+    }
+    const generation = ++catalogRequest.current;
+    paginationPendingRef.current = false;
+    setPaginationLoading(false);
+    seenCursors.current = new Set();
+    setAppliedFilters(normalized);
+    setClinics([]);
+    setNextCursor(null);
+    setPaginationError("");
+    setPaginationStopped(false);
+    setLoading(true);
+    setError("");
+    resetDirectorySelection();
+    await requestDirectoryPage(normalized, generation);
+  }
+  async function refreshPublicCatalog() {
+    if (reservationPendingRef.current) {
+      deferredCatalogRefreshRef.current = true;
+      return;
+    }
+    await startDirectorySearch(appliedFilters);
+  }
+  function submitDirectorySearch(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (reservationPendingRef.current) return;
+    void startDirectorySearch(draftFilters);
+  }
+  function clearDirectorySearch() {
+    if (reservationPendingRef.current) return;
+    setDraftFilters(emptyDirectoryFilters);
+    void startDirectorySearch(emptyDirectoryFilters);
+  }
+  function loadMoreClinics() {
+    if (
+      reservationPendingRef.current ||
+      paginationPendingRef.current ||
+      !nextCursor ||
+      paginationStopped
+    )
+      return;
+    void requestDirectoryPage(appliedFilters, catalogRequest.current, nextCursor);
+  }
   useEffect(() => {
     let active = true;
-    listClinics()
-      .then((items) => {
-        if (active) setClinics(items);
-      })
-      .catch((e) => {
-        if (active) setError(errorText(e));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-        if (active) setPlatformReady(true);
-      });
+    void startDirectorySearch(emptyDirectoryFilters).then(() => {
+      if (!active) return;
+      return loadGeographicCatalog()
+        .then((catalog) => {
+          if (active) {
+            setGeographicCatalog(catalog);
+            setGeographicError("");
+          }
+        })
+        .catch((cause) => {
+          if (active) setGeographicError(errorText(cause));
+        })
+        .finally(() => {
+          if (active) setGeographicLoading(false);
+        });
+    });
     return () => {
       active = false;
     };
-  }, []);
-  async function refreshPublicCatalog() {
-    const request = ++catalogRequest.current;
-    try {
-      const items = await listClinics();
-      if (request !== catalogRequest.current) return;
-      setClinics(items);
-      if (slug && !items.some((item) => item.slug === slug)) {
-        clinicRequest.current += 1;
-        availabilityRequest.current += 1;
-        setSlug("");
-        setClinic(undefined);
-        setProfessional("");
-        setService("");
-        setAvailability(undefined);
-        setSelectedSlot(undefined);
-      }
-    } catch (cause) {
-      if (request === catalogRequest.current)
-        setError("No se pudo actualizar el catálogo público.");
-      throw cause;
-    }
-  }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   async function chooseClinic(value: string) {
+    if (reservationPendingRef.current || value === slug) return;
     const request = ++clinicRequest.current;
     availabilityRequest.current += 1;
     setSlug(value);
     setClinic(undefined);
     setAvailability(undefined);
+    setSelectedSlot(undefined);
     setProfessional("");
     setService("");
     setError("");
@@ -367,8 +511,21 @@ export function App() {
         if (auth.status === "authenticated") setError(errorText(e));
       }
     } finally {
-      reservationPendingRef.current = false;
-      setReservationPending(false);
+      const currentGeneration =
+        generation === privateGeneration.current && auth.status === "authenticated";
+      if (!currentGeneration) {
+        if (deferredCatalogRefreshRef.current && !reservationPendingRef.current) {
+          deferredCatalogRefreshRef.current = false;
+          void refreshPublicCatalog();
+        }
+      } else {
+        reservationPendingRef.current = false;
+        setReservationPending(false);
+        if (deferredCatalogRefreshRef.current) {
+          deferredCatalogRefreshRef.current = false;
+          void refreshPublicCatalog();
+        }
+      }
     }
   }
   useEffect(() => {
@@ -499,23 +656,91 @@ export function App() {
         <section className="app-section catalog-section">
           <h2>Clínicas publicadas</h2>
           {loading ? (
-            <p>Cargando…</p>
+            <p role="status">Cargando clínicas…</p>
+          ) : error && clinics.length === 0 ? (
+            <p role="alert">No se pudieron cargar las clínicas: {error}</p>
           ) : clinics.length === 0 ? (
-            <p>No hay clínicas publicadas.</p>
+            <p role="status">No hay clínicas publicadas.</p>
           ) : (
-            <select value={slug} onChange={(e) => chooseClinic(e.target.value)}>
-              <option value="">Seleccionar clínica</option>
-              {clinics.map((item) => (
-                <option key={item.id} value={item.slug}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
+            <>
+              <p className="catalog-count" role="status">
+                {clinics.length} {clinics.length === 1 ? "clínica cargada" : "clínicas cargadas"}
+              </p>
+              <div className="clinic-card-list" aria-label="Resultados de clínicas publicadas">
+                {clinics.map((item) => {
+                  const selected = item.slug === slug;
+                  return (
+                    <article className={`clinic-card${selected ? " selected" : ""}`} key={item.id}>
+                      <div className="clinic-card-content">
+                        <h3>{item.name}</h3>
+                        {(item.province || item.locality) && (
+                          <p className="clinic-card-location">
+                            {[item.locality, item.province].filter(Boolean).join(", ")}
+                          </p>
+                        )}
+                        {item.short_description && <p>{item.short_description}</p>}
+                      </div>
+                      <button
+                        type="button"
+                        className={selected ? "primary-button" : ""}
+                        aria-label={`${
+                          selected ? "Clínica seleccionada" : "Seleccionar clínica"
+                        }: ${item.name}`}
+                        aria-pressed={selected}
+                        disabled={reservationPending}
+                        onClick={() => void chooseClinic(item.slug)}
+                      >
+                        {selected ? "Clínica seleccionada" : "Seleccionar clínica"}
+                      </button>
+                    </article>
+                  );
+                })}
+              </div>
+            </>
+          )}
+          {paginationError && <p role="alert">{paginationError}</p>}
+          {paginationStopped ? (
+            <p role="status">La paginación se detuvo por integridad del cursor.</p>
+          ) : nextCursor ? (
+            <button
+              type="button"
+              onClick={loadMoreClinics}
+              disabled={paginationLoading || reservationPending || paginationStopped}
+            >
+              {paginationLoading
+                ? "Cargando más…"
+                : paginationError
+                  ? "Reintentar carga"
+                  : "Cargar más"}
+            </button>
+          ) : (
+            !loading && <p role="status">No hay más clínicas para cargar.</p>
           )}
         </section>
         {clinic && (
           <section className="app-section clinic-section">
             <h2>{clinic.summary.name}</h2>
+            {clinic.profile && (
+              <section className="clinic-public-profile" aria-labelledby="clinic-profile-title">
+                <h3 id="clinic-profile-title">Información pública</h3>
+                {clinic.profile.short_description && <p>{clinic.profile.short_description}</p>}
+                {(clinic.profile.address_line ||
+                  clinic.profile.locality ||
+                  clinic.profile.province) && (
+                  <p>
+                    {[clinic.profile.address_line, clinic.profile.locality, clinic.profile.province]
+                      .filter(Boolean)
+                      .join(", ")}
+                  </p>
+                )}
+                {clinic.profile.postal_code && <p>Código postal: {clinic.profile.postal_code}</p>}
+                {clinic.profile.website_url && (
+                  <p>
+                    <a href={clinic.profile.website_url}>Sitio web de la clínica</a>
+                  </p>
+                )}
+              </section>
+            )}
             <label>
               Profesional
               <select
@@ -597,6 +822,67 @@ export function App() {
             )}
           </section>
         )}
+        <section className="app-section directory-filters-section">
+          <h2>Buscar clínicas</h2>
+          <form onSubmit={submitDirectorySearch}>
+            <label htmlFor="directory-name">Nombre</label>
+            <input
+              id="directory-name"
+              value={draftFilters.name}
+              onChange={(event) =>
+                setDraftFilters((current) => ({ ...current, name: event.target.value }))
+              }
+            />
+            <label htmlFor="directory-province">Provincia</label>
+            <select
+              id="directory-province"
+              value={draftFilters.province}
+              onChange={(event) =>
+                setDraftFilters((current) => ({
+                  ...current,
+                  province: event.target.value,
+                  locality: "",
+                }))
+              }
+              disabled={geographicLoading}
+            >
+              <option value="">Todas las provincias</option>
+              {geographicCatalog?.provinces.map((province) => (
+                <option key={province.id} value={province.id}>
+                  {province.name}
+                </option>
+              ))}
+            </select>
+            <label htmlFor="directory-locality">Localidad</label>
+            <select
+              id="directory-locality"
+              value={draftFilters.locality}
+              onChange={(event) =>
+                setDraftFilters((current) => ({ ...current, locality: event.target.value }))
+              }
+              disabled={!draftFilters.province || geographicLoading}
+            >
+              <option value="">Todas las localidades</option>
+              {geographicCatalog?.localities
+                .filter((locality) => locality.province_id === draftFilters.province)
+                .map((locality) => (
+                  <option key={locality.id} value={locality.id}>
+                    {locality.name}
+                  </option>
+                ))}
+            </select>
+            {geographicLoading && <p role="status">Cargando ubicaciones…</p>}
+            {geographicError && (
+              <p role="alert">No se pudieron cargar las ubicaciones: {geographicError}</p>
+            )}
+            <button type="submit" disabled={reservationPending}>
+              Buscar
+            </button>
+            <button type="button" onClick={clearDirectorySearch} disabled={reservationPending}>
+              Limpiar
+            </button>
+          </form>
+        </section>
         <section className="app-section appointments-section">
           <h2>Mis turnos</h2>
           <button onClick={refreshAppointments} disabled={auth.status !== "authenticated"}>

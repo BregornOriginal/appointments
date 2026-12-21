@@ -4,6 +4,8 @@ import type {
   ClinicDetail,
   ClinicSummary,
   CreateAppointmentRequest,
+  PublicClinicPage,
+  PublicClinicQuery,
 } from "../types/appointments";
 import { accessToken, invalidateSessionIfCurrent } from "../auth/authClient";
 import type { PatientProfile, PatientProfileInput } from "../types/profile";
@@ -90,7 +92,41 @@ async function api<T>(path: string, init?: RequestInit, requestToken?: string): 
   return (payload?.data ?? payload) as T;
 }
 export function listClinics(): Promise<ClinicSummary[]> {
-  return api("/clinics");
+  return listAllPublicClinics();
+}
+
+export function listClinicsPage(query: PublicClinicQuery = {}): Promise<PublicClinicPage> {
+  const params = new URLSearchParams();
+  if (query.name) params.set("name", query.name);
+  if (query.province) params.set("province", query.province);
+  if (query.locality) params.set("locality", query.locality);
+  if (query.limit !== undefined) params.set("limit", String(query.limit));
+  if (query.cursor) params.set("cursor", query.cursor);
+  const suffix = params.toString();
+  return api<PublicClinicPage>(suffix ? `/clinics?${suffix}` : "/clinics");
+}
+
+async function listAllPublicClinics(): Promise<ClinicSummary[]> {
+  const items: ClinicSummary[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+
+  do {
+    const page = await listClinicsPage({ limit: 100, cursor });
+    if (page.next_cursor && seenCursors.has(page.next_cursor)) {
+      throw new ApiError(
+        502,
+        "malformed_response",
+        "The clinic directory returned a repeated cursor.",
+      );
+    }
+    items.push(...page.items);
+    if (!page.next_cursor) return items;
+    seenCursors.add(page.next_cursor);
+    cursor = page.next_cursor;
+  } while (cursor);
+
+  return items;
 }
 export function getClinic(slug: string): Promise<ClinicDetail> {
   return api(`/clinics/${encodeURIComponent(slug)}`);

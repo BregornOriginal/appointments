@@ -19,6 +19,9 @@ vi.mock("../auth/authClient", () => ({
   bindAuth: vi.fn(),
   invalidateSessionIfCurrent: vi.fn(),
 }));
+vi.mock("../georef/catalog", () => ({
+  loadGeographicCatalog: vi.fn().mockResolvedValue({ provinces: [], localities: [] }),
+}));
 import { createAppointment, getAvailability, listAppointments, listClinics } from "../api/client";
 import { createRoot } from "react-dom/client";
 import { act, createElement } from "react";
@@ -102,19 +105,20 @@ test("discards a stale clinic response after a newer selection", async () => {
     pending.shift()?.resolve({
       ok: true,
       json: async () => ({
-        data: [
-          { id: "1", slug: "old", name: "Old", timezone: "UTC" },
-          { id: "2", slug: "new", name: "New", timezone: "UTC" },
-        ],
+        data: {
+          items: [
+            { id: "1", slug: "old", name: "Old", timezone: "UTC" },
+            { id: "2", slug: "new", name: "New", timezone: "UTC" },
+          ],
+          next_cursor: null,
+        },
       }),
     } as Response);
   });
-  const select = container.querySelector("select") as HTMLSelectElement;
   await act(async () => {
-    select.value = "old";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    select.value = "new";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    const buttons = [...container.querySelectorAll(".clinic-card button")] as HTMLButtonElement[];
+    buttons.find((button) => button.textContent?.includes("Seleccionar clínica"))?.click();
+    buttons[1]?.click();
   });
   const oldRequest = pending.shift();
   const newRequest = pending.shift();
@@ -311,9 +315,10 @@ test("does not retry a failed reservation automatically", async () => {
 
 test("public catalog does not request a token", async () => {
   vi.mocked(accessToken).mockClear();
-  globalThis.fetch = vi
-    .fn()
-    .mockResolvedValue({ ok: true, json: async () => ({ data: [] }) } as Response);
+  globalThis.fetch = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ data: { items: [], next_cursor: null } }),
+  } as Response);
   await listClinics();
   expect(accessToken).not.toHaveBeenCalled();
 });
@@ -335,7 +340,10 @@ test("selecting a slot opens confirmation without posting", async () => {
     .mockResolvedValueOnce({
       ok: true,
       json: async () => ({
-        data: [{ id: "clinic", slug: "demo", name: "Demo Clinic", timezone: "UTC" }],
+        data: {
+          items: [{ id: "clinic", slug: "demo", name: "Demo Clinic", timezone: "UTC" }],
+          next_cursor: null,
+        },
       }),
     } as Response)
     .mockResolvedValueOnce({
@@ -376,18 +384,16 @@ test("selecting a slot opens confirmation without posting", async () => {
   const root = createRoot(container);
   await act(async () => root.render(createElement(App)));
   await act(async () => undefined);
-  const clinicSelect = container.querySelector("select") as HTMLSelectElement;
   await act(async () => {
-    clinicSelect.value = "demo";
-    clinicSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    (container.querySelector(".clinic-card button") as HTMLButtonElement)?.click();
   });
   await act(async () => undefined);
-  const selects = container.querySelectorAll("select");
+  const selects = [...container.querySelectorAll(".clinic-section select")] as HTMLSelectElement[];
   await act(async () => {
-    selects[1].value = "professional";
+    selects[0].value = "professional";
+    selects[0].dispatchEvent(new Event("change", { bubbles: true }));
+    selects[1].value = "service";
     selects[1].dispatchEvent(new Event("change", { bubbles: true }));
-    selects[2].value = "service";
-    selects[2].dispatchEvent(new Event("change", { bubbles: true }));
   });
   await act(async () => {
     (Array.from(container.querySelectorAll("button")) as HTMLButtonElement[])
@@ -441,6 +447,145 @@ test("selecting a slot opens confirmation without posting", async () => {
   root.unmount();
   container.remove();
 });
+
+it.each(["success", "failure"] as const)(
+  "does not let stale reservation %s finalization release the newer identity guard",
+  async (staleOutcome) => {
+    authState.status = "authenticated";
+    authState.userId = "patient-a";
+    authState.getToken.mockResolvedValue("token");
+    const posts: Array<(response: Response) => void> = [];
+    globalThis.fetch = vi.fn((input, init) => {
+      const url = String(input);
+      if (init?.method === "POST") {
+        return new Promise<Response>((resolve) => posts.push(resolve));
+      }
+      if (url.includes("/me/profile"))
+        return Promise.resolve({ ok: false, status: 404, json: async () => ({}) } as Response);
+      if (url.endsWith("/appointments"))
+        return Promise.resolve({ ok: true, json: async () => ({ data: [] }) } as Response);
+      if (url.includes("/availability"))
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            data: {
+              clinic_id: "clinic",
+              timezone: "UTC",
+              professional_id: "professional",
+              service_id: "service",
+              date: "2027-01-07",
+              duration_minutes: 30,
+              slots: [{ starts_at: "2027-01-07T14:00:00Z", ends_at: "2027-01-07T14:30:00Z" }],
+            },
+          }),
+        } as Response);
+      if (url.includes("/api/v1/clinics/demo"))
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            data: {
+              summary: { id: "clinic", slug: "demo", name: "Demo Clinic", timezone: "UTC" },
+              profile: null,
+              professionals: [
+                { id: "professional", display_name: "Dr. Demo", service_ids: ["service"] },
+              ],
+              services: [
+                { id: "service", name: "Consultation", duration_minutes: 30, price_cents: 100 },
+              ],
+            },
+          }),
+        } as Response);
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          data: {
+            items: [{ id: "clinic", slug: "demo", name: "Demo Clinic", timezone: "UTC" }],
+            next_cursor: null,
+          },
+        }),
+      } as Response);
+    }) as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const selectSlotForCurrentIdentity = async () => {
+      await act(async () =>
+        (container.querySelector(".clinic-card button") as HTMLButtonElement).click(),
+      );
+      await act(async () => undefined);
+      const selects = [
+        ...container.querySelectorAll(".clinic-section select"),
+      ] as HTMLSelectElement[];
+      await act(async () => {
+        selects[0].value = "professional";
+        selects[0].dispatchEvent(new Event("change", { bubbles: true }));
+        selects[1].value = "service";
+        selects[1].dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await act(async () =>
+        (Array.from(container.querySelectorAll("button")) as HTMLButtonElement[])
+          .find((button) => button.textContent?.includes("Consultar disponibilidad"))
+          ?.click(),
+      );
+      await act(async () => undefined);
+      await act(async () =>
+        (Array.from(container.querySelectorAll("button")) as HTMLButtonElement[])
+          .find((button) => button.textContent?.includes("Reservar"))
+          ?.click(),
+      );
+    };
+
+    await act(async () => root.render(createElement(App)));
+    await act(async () => undefined);
+    await selectSlotForCurrentIdentity();
+    await act(async () =>
+      (Array.from(container.querySelectorAll("button")) as HTMLButtonElement[])
+        .find((button) => button.textContent === "Confirmar reserva")
+        ?.click(),
+    );
+    expect(posts).toHaveLength(1);
+
+    authState.userId = "patient-b";
+    await act(async () => root.render(createElement(App)));
+    await act(async () => undefined);
+    await selectSlotForCurrentIdentity();
+    await act(async () =>
+      (Array.from(container.querySelectorAll("button")) as HTMLButtonElement[])
+        .find((button) => button.textContent === "Confirmar reserva")
+        ?.click(),
+    );
+    expect(posts).toHaveLength(2);
+
+    const staleResponse =
+      staleOutcome === "success"
+        ? new Response(JSON.stringify({ data: { id: "appointment-a" } }))
+        : new Response(JSON.stringify({ error: { message: "obsolete failure" } }), { status: 503 });
+    await act(async () => {
+      posts[0](staleResponse);
+      await Promise.resolve();
+    });
+    expect(posts).toHaveLength(2);
+    expect(
+      (Array.from(container.querySelectorAll("button")) as HTMLButtonElement[]).find((button) =>
+        button.textContent?.includes("Confirmando"),
+      )?.disabled,
+    ).toBe(true);
+
+    await act(async () => {
+      posts[1](new Response(JSON.stringify({ data: { id: "appointment-b" } })));
+      await Promise.resolve();
+    });
+    expect((container.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+    expect((container.querySelector(".clinic-card button") as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+    root.unmount();
+    container.remove();
+  },
+);
 
 test("Mi perfil opens and loads an existing profile", async () => {
   authState.status = "authenticated";

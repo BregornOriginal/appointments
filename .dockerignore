@@ -1,0 +1,12 @@
+.git
+.github
+**/.env*
+**/node_modules
+**/dist
+**/coverage
+**/target
+frontend/public/generated
+backend/*
+!backend/data/
+!backend/data/georef/
+!backend/data/georef/**
