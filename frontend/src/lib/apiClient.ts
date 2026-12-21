@@ -1,6 +1,8 @@
 import type { ApiErrorPayload, ApiSuccessResponse } from "../types/api";
 
-export const DEFAULT_API_BASE_URL = "http://localhost:3000/api/v1";
+// Prefer same-origin `/api/v1` (proxied by Vite in local development)
+// to support HttpOnly cookie sessions and CSRF protection in Phase 1.2-1.3.
+export const DEFAULT_API_BASE_URL = "/api/v1";
 
 export class ApiClientError extends Error {
   public readonly status: number;
@@ -28,6 +30,7 @@ export class ApiClientError extends Error {
 export interface RequestOptions {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
+  /** @deprecated Legacy BookFlow bearer token option; to be removed in Phase 1.2-1.3 (ADR-0008). */
   token?: string;
   baseUrl?: string;
   fetchImpl?: typeof fetch;
@@ -60,6 +63,7 @@ export async function apiRequest<T>(
   const response = await fetchImpl(`${baseUrl}${path}`, {
     method,
     headers,
+    credentials: "include",
     body: body !== undefined ? JSON.stringify(body) : undefined
   });
 

@@ -1,3 +1,4 @@
+import { describe, expect, it } from "vitest";
 import { formatInstantInClinicTimezone, intervalsOverlap } from "./time";
 
 describe("time helpers", () => {
