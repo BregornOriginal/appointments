@@ -82,6 +82,15 @@ fn candidate(snapshot: &str, localities: Vec<GeographicLocality>) -> ValidatedCa
     .unwrap()
 }
 
+fn duplicate_candidate(localities: Vec<GeographicLocality>) -> ValidatedCandidate {
+    let base = candidate("duplicate", vec![locality("seed", "02", "seed", true)]);
+    ValidatedCandidate::test_fixture(
+        base.manifest().clone(),
+        base.provinces().to_vec(),
+        localities,
+    )
+}
+
 fn snapshot(snapshot_id: &str, localities_sha256: &str, active: bool) -> AcceptedSnapshot {
     AcceptedSnapshot {
         snapshot_id: snapshot_id.into(),
@@ -618,4 +627,158 @@ fn acceptance_real_approved_baseline_produces_4028_insertions() {
             + plan.counters().reactivated,
         0
     );
+}
+
+#[test]
+fn acceptance_duplicate_candidate_without_persisted_match_preserves_multiplicity() {
+    let candidate = duplicate_candidate(vec![
+        locality("002", "02", "new", true),
+        locality("002", "02", "new", true),
+    ]);
+    let plan = plan_lifecycle(
+        &candidate,
+        &PersistedCatalog::new(Some(snapshot("old", "old", true)), vec![]),
+        &eligible(),
+    )
+    .unwrap();
+    assert_eq!(plan.operations().len(), 2);
+    assert_eq!(plan.counters().candidate_count, 2);
+    assert_eq!(plan.counters().inserted, 2);
+    assert_eq!(
+        plan.operations()
+            .iter()
+            .map(|operation| operation.locality_id().as_str())
+            .collect::<Vec<_>>(),
+        vec!["002", "002"]
+    );
+}
+
+#[test]
+fn acceptance_duplicate_candidate_matching_persisted_state_preserves_operation_multiplicity() {
+    let candidate = duplicate_candidate(vec![
+        locality("002", "02", "same", true),
+        locality("002", "02", "same", true),
+    ]);
+    let persisted = state(vec![PersistedLocality::active(
+        locality("002", "02", "same", true),
+        "old",
+    )]);
+    let plan = plan_lifecycle(&candidate, &persisted, &eligible()).unwrap();
+    assert_eq!(plan.operations().len(), 2);
+    assert_eq!(plan.counters().candidate_count, 2);
+    assert_eq!(plan.counters().unchanged, 2);
+    assert!(
+        plan.operations()
+            .iter()
+            .all(|operation| matches!(operation, LifecycleOperation::Unchanged { .. }))
+    );
+}
+
+#[test]
+fn acceptance_duplicate_candidate_reassignment_preserves_conflict_multiplicity_and_order() {
+    let candidate = duplicate_candidate(vec![
+        locality("002", "14", "same", true),
+        locality("002", "14", "same", true),
+    ]);
+    let persisted = state(vec![PersistedLocality::active(
+        locality("002", "02", "same", true),
+        "old",
+    )]);
+    let error = plan_lifecycle(&candidate, &persisted, &eligible()).unwrap_err();
+    assert!(
+        matches!(error, LifecyclePlanningError::LocalityProvinceReassignment { ref conflicts } if conflicts.len() == 2 && conflicts.iter().all(|conflict| conflict.locality_id == "002" && conflict.persisted_province_id == "02" && conflict.candidate_province_id == "14"))
+    );
+}
+
+#[test]
+fn acceptance_duplicate_candidate_preserves_mixed_operations_and_persisted_retirement() {
+    let candidate = duplicate_candidate(vec![
+        locality("002", "02", "same", true),
+        locality("002", "02", "same", true),
+    ]);
+    let persisted = state(vec![
+        PersistedLocality::active(locality("002", "02", "same", true), "old"),
+        PersistedLocality::active(locality("001", "02", "retire", true), "old"),
+    ]);
+    let plan = plan_lifecycle(&candidate, &persisted, &eligible()).unwrap();
+    assert_eq!(plan.operations().len(), 3);
+    assert_eq!(plan.counters().candidate_count, 2);
+    assert_eq!(plan.counters().unchanged, 2);
+    assert_eq!(plan.counters().retired, 1);
+    assert_eq!(
+        plan.operations()
+            .iter()
+            .map(|operation| operation.locality_id().as_str())
+            .collect::<Vec<_>>(),
+        vec!["001", "002", "002"]
+    );
+}
+
+fn benchmark_candidate(size: usize) -> ValidatedCandidate {
+    let localities = (0..size)
+        .map(|index| {
+            let id = format!("{index:08}");
+            let province = APPROVED_PROVINCE_IDS[index % APPROVED_PROVINCE_IDS.len()];
+            locality(
+                &id,
+                province,
+                if index % 3 == 0 { "changed" } else { "same" },
+                true,
+            )
+        })
+        .collect();
+    candidate(&format!("benchmark-{size}"), localities)
+}
+
+fn benchmark_persisted(size: usize) -> PersistedCatalog {
+    let mut rows = (0..(size / 2))
+        .map(|index| {
+            let id = format!("{index:08}");
+            let province = APPROVED_PROVINCE_IDS[index % APPROVED_PROVINCE_IDS.len()];
+            PersistedLocality::active(locality(&id, province, "same", true), "old")
+        })
+        .collect::<Vec<_>>();
+    rows.extend((0..100).map(|offset| {
+        let index = size + offset;
+        let id = format!("{index:08}");
+        let province = APPROVED_PROVINCE_IDS[index % APPROVED_PROVINCE_IDS.len()];
+        PersistedLocality::active(locality(&id, province, "retired", true), "old")
+    }));
+    state(rows)
+}
+
+#[test]
+#[ignore = "T-002.1 benchmark; run explicitly with BENCHMARK_OUTPUT_FILE"]
+fn benchmark_original_lifecycle_planner() {
+    let output = std::env::var("BENCHMARK_OUTPUT_FILE").expect("BENCHMARK_OUTPUT_FILE is required");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(output)
+        .unwrap();
+    use std::io::Write;
+    for size in [500usize, 1000, 2000, 4028, 8000] {
+        let candidate = benchmark_candidate(size);
+        for (label, persisted) in [
+            ("empty", PersistedCatalog::try_new(None, vec![]).unwrap()),
+            ("populated", benchmark_persisted(size)),
+        ] {
+            for _ in 0..3 {
+                std::hint::black_box(plan_lifecycle(&candidate, &persisted, &eligible()).unwrap());
+            }
+            for iteration in 0..10 {
+                let start = std::time::Instant::now();
+                let plan = std::hint::black_box(
+                    plan_lifecycle(&candidate, &persisted, &eligible()).unwrap(),
+                );
+                let elapsed_us = start.elapsed().as_micros();
+                writeln!(
+                    file,
+                    "{label}\t{size}\t{iteration}\t{elapsed_us}\t{}",
+                    plan.operations().len()
+                )
+                .unwrap();
+            }
+        }
+    }
 }

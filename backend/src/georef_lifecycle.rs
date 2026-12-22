@@ -360,14 +360,23 @@ pub fn plan_lifecycle(
     if matches!(admission, AdmissionDecision::NoOp) {
         return Ok(empty_plan(manifest.snapshot_id.clone()));
     }
+    let persisted_by_id = persisted
+        .localities()
+        .iter()
+        .map(|stored| (stored.locality().id().as_str(), stored))
+        .collect::<std::collections::BTreeMap<&str, &PersistedLocality>>();
+    let candidate_ids = candidate
+        .localities()
+        .iter()
+        .map(|locality| locality.id().as_str())
+        .collect::<std::collections::BTreeSet<&str>>();
     let mut conflicts = candidate
         .localities()
         .iter()
         .filter_map(|candidate_locality| {
-            persisted
-                .localities()
-                .iter()
-                .find(|stored| stored.locality().id() == candidate_locality.id())
+            persisted_by_id
+                .get(candidate_locality.id().as_str())
+                .copied()
                 .and_then(|stored| {
                     (stored.locality().province_id() != candidate_locality.province_id()).then(
                         || ProvinceReassignmentConflict {
@@ -393,11 +402,7 @@ pub fn plan_lifecycle(
     }
     let mut operations = Vec::new();
     for locality in candidate.localities() {
-        match persisted
-            .localities()
-            .iter()
-            .find(|stored| stored.locality().id() == locality.id())
-        {
+        match persisted_by_id.get(locality.id().as_str()).copied() {
             None => operations.push(LifecycleOperation::Inserted {
                 locality: candidate_record(locality, manifest.snapshot_id.clone()),
             }),
@@ -417,10 +422,7 @@ pub fn plan_lifecycle(
     }
     for stored in persisted.localities().iter().filter(|stored| {
         stored.retired_in_snapshot_id().is_none()
-            && !candidate
-                .localities()
-                .iter()
-                .any(|locality| locality.id() == stored.locality().id())
+            && !candidate_ids.contains(stored.locality().id().as_str())
     }) {
         operations.push(LifecycleOperation::Retired {
             locality: retired_record(stored, manifest.snapshot_id.clone()),
