@@ -350,6 +350,152 @@ fn audit_non_contact(state: &Value) -> Value {
     state
 }
 
+fn profile_audit_projection(profile: &Value) -> Value {
+    json!({
+        "locality_id": profile["locality_id"],
+        "province_id": profile["province_id"],
+        "address_line": profile["address_line"],
+        "postal_code": profile["postal_code"],
+        "website_url": profile["website_url"],
+        "short_description": profile["short_description"],
+    })
+}
+
+fn reconstruct_audit_chain(
+    initial_profile: &Value,
+    final_profile: &Value,
+    records: &[(Uuid, Option<Value>, Value)],
+) -> Option<(usize, usize)> {
+    if records.len() != 2 {
+        return None;
+    }
+    let initial = profile_audit_projection(initial_profile);
+    let final_state = profile_audit_projection(final_profile);
+    let matches = [(0, 1), (1, 0)]
+        .into_iter()
+        .filter(|(first, second)| {
+            records[*first]
+                .1
+                .as_ref()
+                .is_some_and(|state| audit_non_contact(state) == initial)
+                && audit_non_contact(&records[*first].2)
+                    == records[*second]
+                        .1
+                        .as_ref()
+                        .map(audit_non_contact)
+                        .unwrap_or(Value::Null)
+                && audit_non_contact(&records[*second].2) == final_state
+        })
+        .collect::<Vec<_>>();
+    if matches.len() == 1 {
+        Some(matches[0])
+    } else {
+        None
+    }
+}
+
+#[test]
+fn reconstruct_audit_chain_accepts_both_serialization_orders_and_reversed_rows() {
+    let initial = json!({"locality_id":"07001001","province_id":"07","address_line":"Initial","postal_code":"5000","website_url":"https://initial.example.test","short_description":"Initial profile"});
+    let owner = json!({"locality_id":"07001001","province_id":"07","address_line":"Owner committed","postal_code":"5000","website_url":null,"short_description":"Owner committed","contact_changes":["public_email","public_phone"]});
+    let admin = json!({"locality_id":"07001001","province_id":"07","address_line":"Admin committed","postal_code":"5000","website_url":null,"short_description":"Admin committed","contact_changes":["public_email","public_phone"]});
+    let owner_first_direct = vec![
+        (Uuid::new_v4(), Some(initial.clone()), owner.clone()),
+        (Uuid::new_v4(), Some(owner.clone()), admin.clone()),
+    ];
+    let owner_first_reversed = vec![
+        (Uuid::new_v4(), Some(owner.clone()), admin.clone()),
+        (Uuid::new_v4(), Some(initial.clone()), owner.clone()),
+    ];
+    let admin_first_direct = vec![
+        (Uuid::new_v4(), Some(initial.clone()), admin.clone()),
+        (Uuid::new_v4(), Some(admin.clone()), owner.clone()),
+    ];
+    let admin_first_reversed = vec![
+        (Uuid::new_v4(), Some(admin.clone()), owner.clone()),
+        (Uuid::new_v4(), Some(initial.clone()), admin.clone()),
+    ];
+    let admin_final = json!({"locality_id":"07001001","province_id":"07","address_line":"Admin committed","postal_code":"5000","website_url":null,"short_description":"Admin committed"});
+    let owner_final = json!({"locality_id":"07001001","province_id":"07","address_line":"Owner committed","postal_code":"5000","website_url":null,"short_description":"Owner committed"});
+    assert_eq!(
+        reconstruct_audit_chain(&initial, &admin_final, &owner_first_direct),
+        Some((0, 1))
+    );
+    assert_eq!(
+        reconstruct_audit_chain(&initial, &admin_final, &owner_first_reversed),
+        Some((1, 0))
+    );
+    assert_eq!(
+        reconstruct_audit_chain(&initial, &owner_final, &admin_first_direct),
+        Some((0, 1))
+    );
+    assert_eq!(
+        reconstruct_audit_chain(&initial, &owner_final, &admin_first_reversed),
+        Some((1, 0))
+    );
+}
+
+#[test]
+fn reconstruct_audit_chain_rejects_each_invalid_boundary_independently() {
+    let initial = json!({"locality_id":"07001001","province_id":"07","address_line":"Initial","postal_code":"5000","website_url":"https://initial.example.test","short_description":"Initial profile"});
+    let owner = json!({"locality_id":"07001001","province_id":"07","address_line":"Owner committed","postal_code":"5000","website_url":null,"short_description":"Owner committed","contact_changes":["public_email","public_phone"]});
+    let admin = json!({"locality_id":"07001001","province_id":"07","address_line":"Admin committed","postal_code":"5000","website_url":null,"short_description":"Admin committed","contact_changes":["public_email","public_phone"]});
+    let final_admin = json!({"locality_id":"07001001","province_id":"07","address_line":"Admin committed","postal_code":"5000","website_url":null,"short_description":"Admin committed"});
+    let final_owner = json!({"locality_id":"07001001","province_id":"07","address_line":"Owner committed","postal_code":"5000","website_url":null,"short_description":"Owner committed"});
+    let wrong_initial = json!({"locality_id":"07001001","province_id":"07","address_line":"Wrong","postal_code":"5000","website_url":null,"short_description":"Wrong"});
+    let disconnected = vec![
+        (Uuid::new_v4(), Some(initial.clone()), owner.clone()),
+        (Uuid::new_v4(), Some(admin.clone()), final_admin.clone()),
+    ];
+    let duplicate = vec![
+        (Uuid::new_v4(), Some(initial.clone()), owner.clone()),
+        (Uuid::new_v4(), Some(initial.clone()), owner.clone()),
+    ];
+    let incorrect_initial = vec![
+        (Uuid::new_v4(), Some(wrong_initial), owner.clone()),
+        (Uuid::new_v4(), Some(owner.clone()), admin.clone()),
+    ];
+    let valid_chain = vec![
+        (Uuid::new_v4(), Some(initial.clone()), owner.clone()),
+        (Uuid::new_v4(), Some(owner.clone()), admin.clone()),
+    ];
+    let missing_previous = vec![
+        (Uuid::new_v4(), None, owner),
+        (Uuid::new_v4(), Some(initial.clone()), admin),
+    ];
+    let ambiguous_state = initial.clone();
+    let ambiguous = vec![
+        (
+            Uuid::new_v4(),
+            Some(ambiguous_state.clone()),
+            ambiguous_state.clone(),
+        ),
+        (
+            Uuid::new_v4(),
+            Some(ambiguous_state.clone()),
+            ambiguous_state,
+        ),
+    ];
+    assert!(reconstruct_audit_chain(&initial, &final_admin, &valid_chain[..1]).is_none());
+    assert!(reconstruct_audit_chain(&initial, &final_admin, &disconnected).is_none());
+    assert!(reconstruct_audit_chain(&initial, &final_owner, &duplicate).is_none());
+    assert!(reconstruct_audit_chain(&initial, &final_admin, &incorrect_initial).is_none());
+    assert!(reconstruct_audit_chain(&initial, &final_owner, &valid_chain).is_none());
+    assert!(reconstruct_audit_chain(&initial, &final_admin, &missing_previous).is_none());
+    assert!(reconstruct_audit_chain(&initial, &initial, &ambiguous).is_none());
+}
+
+#[test]
+fn reconstruct_audit_chain_rejects_incorrect_record_cardinality() {
+    let state = json!({"locality_id":"07001001","province_id":"07","address_line":"Initial","postal_code":"5000","website_url":null,"short_description":"Initial profile"});
+    let record = (Uuid::new_v4(), Some(state.clone()), state.clone());
+    assert!(reconstruct_audit_chain(&state, &state, &[]).is_none());
+    assert!(
+        reconstruct_audit_chain(&state, &state, &[record.clone(), record.clone(), record])
+            .is_none()
+    );
+}
+
 fn assert_profile_audit_keys(state: &Value) {
     let mut keys: Vec<&str> = state
         .as_object()
@@ -1493,7 +1639,34 @@ async fn t005_fix_competing_replacements_are_serialized_and_audited() {
         .await
         .unwrap();
     let path = format!("/api/v1/management/clinics/{}/directory-profile", f.clinic);
+    let (historical_status, _) = put(
+        app(&f.db.pool),
+        &path,
+        &format!("subject-0-{}", f.owner),
+        json!({
+            "locality_id":"07001001", "address_line":"Historical profile", "postal_code":"5000",
+            "public_phone":"111", "public_email":"historical@example.test", "website_url":"https://historical.example.test",
+            "short_description":"Historical profile"
+        }),
+    )
+    .await;
+    assert_eq!(historical_status, StatusCode::OK);
+    let initial_profile: Value = sqlx::query_scalar(
+        "SELECT to_jsonb(p) || jsonb_build_object('province_id', l.province_id) FROM clinic_directory_profiles p JOIN geographic_localities l ON l.id=p.locality_id WHERE p.clinic_id=$1",
+    )
+    .bind(f.clinic)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
     let before_audits = profile_audit_rows(&f.db.pool, f.clinic).await;
+    assert!(!before_audits.as_array().unwrap().is_empty());
+    let before_audit_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM clinic_operational_audit WHERE clinic_id=$1 AND operation='clinic_directory_profile_replace'",
+    )
+    .bind(f.clinic)
+    .fetch_all(&f.db.pool)
+    .await
+    .unwrap();
     let (gate, blocker) = hold_global_coordination(&f.db.pool).await;
     let owner_pool = f.db.pool.clone();
     let owner_path = path.clone();
@@ -1530,43 +1703,80 @@ async fn t005_fix_competing_replacements_are_serialized_and_audited() {
     gate.commit().await.unwrap();
     assert_eq!(owner_task.await.unwrap().0, StatusCode::OK);
     assert_eq!(admin_task.await.unwrap().0, StatusCode::OK);
-    let audits: Vec<(Option<Value>, Value)> = sqlx::query_as(
-        "SELECT previous_state, resulting_state FROM clinic_operational_audit WHERE operation='clinic_directory_profile_replace' ORDER BY id",
+    let audits: Vec<(Uuid, Option<Value>, Value)> = sqlx::query_as(
+        "SELECT id, previous_state, resulting_state FROM clinic_operational_audit WHERE clinic_id=$1 AND operation='clinic_directory_profile_replace'",
     )
+    .bind(f.clinic)
     .fetch_all(&f.db.pool)
     .await
     .unwrap();
+    let new_audits: Vec<_> = audits
+        .iter()
+        .filter(|audit| !before_audit_ids.contains(&audit.0))
+        .cloned()
+        .collect();
     assert_eq!(audits.len(), before_audits.as_array().unwrap().len() + 2);
-    let first = &audits[audits.len() - 2];
-    let second = audits.last().unwrap();
-    assert_profile_audit_keys(first.0.as_ref().unwrap());
-    assert_profile_audit_keys(&first.1);
-    assert_profile_audit_keys(second.0.as_ref().unwrap());
-    assert_profile_audit_keys(&second.1);
-    assert_eq!(
-        audit_non_contact(&first.1),
-        audit_non_contact(second.0.as_ref().unwrap())
-    );
-    for state in [&first.1, second.0.as_ref().unwrap(), &second.1] {
-        assert_eq!(
-            state["contact_changes"],
-            json!(["public_email", "public_phone"])
-        );
-    }
-    assert!(first.1.get("public_phone").is_none());
-    assert!(second.0.as_ref().unwrap().get("public_email").is_none());
-    assert!(second.1.get("public_phone").is_none());
-    let audit_text = serde_json::to_string(&audits).unwrap();
-    for raw_contact in ["222", "333", "owner2@example.test", "admin2@example.test"] {
-        assert!(!audit_text.contains(raw_contact));
-    }
+    assert_eq!(new_audits.len(), 2);
+    let historical_after: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(a) ORDER BY a.id), '[]'::jsonb) FROM clinic_operational_audit a WHERE a.id = ANY($1)",
+    )
+    .bind(&before_audit_ids)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(historical_after, before_audits);
     let final_profile: Value = sqlx::query_scalar(
-        "SELECT to_jsonb(p) FROM clinic_directory_profiles p WHERE clinic_id=$1",
+        "SELECT to_jsonb(p) || jsonb_build_object('province_id', l.province_id) FROM clinic_directory_profiles p JOIN geographic_localities l ON l.id=p.locality_id WHERE p.clinic_id=$1",
     )
     .bind(f.clinic)
     .fetch_one(&f.db.pool)
     .await
     .unwrap();
+    let (first_index, second_index) =
+        reconstruct_audit_chain(&initial_profile, &final_profile, &new_audits)
+            .expect("audit transitions must form exactly one chain");
+    let first = &new_audits[first_index];
+    let second = &new_audits[second_index];
+    assert_profile_audit_keys(first.1.as_ref().unwrap());
+    assert_profile_audit_keys(&first.2);
+    assert_profile_audit_keys(second.1.as_ref().unwrap());
+    assert_profile_audit_keys(&second.2);
+    assert_eq!(
+        audit_non_contact(&first.2),
+        audit_non_contact(second.1.as_ref().unwrap())
+    );
+    for state in [&first.2, second.1.as_ref().unwrap(), &second.2] {
+        assert_eq!(
+            state["contact_changes"],
+            json!(["public_email", "public_phone"])
+        );
+    }
+    let resulting_states = [&first.2, &second.2];
+    assert_eq!(
+        resulting_states
+            .iter()
+            .filter(|state| state["short_description"] == "Owner committed")
+            .count(),
+        1
+    );
+    assert_eq!(
+        resulting_states
+            .iter()
+            .filter(|state| state["short_description"] == "Admin committed")
+            .count(),
+        1
+    );
+    assert!(first.2.get("public_phone").is_none());
+    assert!(second.1.as_ref().unwrap().get("public_email").is_none());
+    assert!(second.2.get("public_phone").is_none());
+    let audit_payloads: Vec<Value> = new_audits
+        .iter()
+        .map(|(_, previous, resulting)| json!({"previous_state": previous, "resulting_state": resulting}))
+        .collect();
+    let audit_text = serde_json::to_string(&audit_payloads).unwrap();
+    for raw_contact in ["222", "333", "owner2@example.test", "admin2@example.test"] {
+        assert!(!audit_text.contains(raw_contact));
+    }
     assert!(
         final_profile["short_description"] == "Owner committed"
             || final_profile["short_description"] == "Admin committed"
@@ -1578,7 +1788,7 @@ async fn t005_fix_competing_replacements_are_serialized_and_audited() {
         "website_url",
         "short_description",
     ] {
-        assert_eq!(final_profile[key], second.1[key]);
+        assert_eq!(final_profile[key], second.2[key]);
     }
     let expected_phone = if final_profile["short_description"] == "Owner committed" {
         "222"
