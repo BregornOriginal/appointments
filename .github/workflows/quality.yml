@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17-alpine
+        image: postgres:17.12-alpine
         env:
           POSTGRES_DB: bookflow_test
           POSTGRES_USER: bookflow
@@ -37,6 +37,33 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
+      - name: Initialize and verify PostgreSQL test harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected_version='170012'
+          marker="t004-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          database_url='postgres://bookflow:bookflow@127.0.0.1:5432/bookflow_test'
+          admin_url='postgres://bookflow:bookflow@127.0.0.1:5432/postgres'
+          psql() {
+            docker run --rm --network host -e PGPASSWORD=bookflow postgres:17.12-alpine \
+              psql "$admin_url" -v ON_ERROR_STOP=1 "$@"
+          }
+          identity="$(psql -Atqc "SELECT current_database() || '|' || current_setting('server_version_num')")"
+          test "$identity" = "postgres|$expected_version"
+          actual_version="${identity#*|}"
+          test "$actual_version" = "$expected_version"
+          psql -c 'CREATE TABLE IF NOT EXISTS t004_verification_marker (marker text primary key, server_version_num text not null);'
+          psql -c "INSERT INTO t004_verification_marker (marker, server_version_num) VALUES ('$marker', '$actual_version');"
+          persisted="$(psql -Atqc "SELECT current_database() || '|' || marker || '|' || server_version_num FROM t004_verification_marker WHERE marker='$marker'")"
+          test "$persisted" = "postgres|$marker|$expected_version"
+          {
+            echo "TEST_DATABASE_URL=$database_url"
+            echo 'T004_EXPECTED_PORT=5432'
+            echo "T004_EXPECTED_MARKER=$marker"
+            echo "T004_EXPECTED_SERVER_VERSION=$expected_version"
+            echo 'T004_INITIALIZATION_SUCCEEDED=true'
+          } >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.88.0
@@ -45,11 +72,28 @@ jobs:
       - run: cd backend && cargo fmt --check
       - run: cd backend && cargo clippy --all-targets --all-features -- -D warnings
       - run: cd backend && cargo test --all-targets --all-features
-        env:
-          TEST_DATABASE_URL: postgres://bookflow:bookflow@localhost:5432/bookflow_test
       - run: cd backend && cargo llvm-cov --all-features --workspace
-        env:
-          TEST_DATABASE_URL: postgres://bookflow:bookflow@localhost:5432/bookflow_test
+      - name: Verify PostgreSQL test harness cleanup
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${T004_INITIALIZATION_SUCCEEDED:-false}" != 'true' ]]; then
+            echo 'PostgreSQL harness initialization did not succeed; cleanup evidence unavailable.' >&2
+            exit 1
+          fi
+          admin_url='postgres://bookflow:bookflow@127.0.0.1:5432/postgres'
+          psql() {
+            docker run --rm --network host -e PGPASSWORD=bookflow postgres:17.12-alpine \
+              psql "$admin_url" -v ON_ERROR_STOP=1 "$@"
+          }
+          marker_count="$(psql -Atqc "SELECT count(*) FROM t004_verification_marker WHERE marker='${T004_EXPECTED_MARKER}' AND server_version_num='${T004_EXPECTED_SERVER_VERSION}'")"
+          test "$marker_count" = '1'
+          residual="$(psql -Atqc "SELECT datname FROM pg_database WHERE starts_with(datname, 'bookflow_t004_')")"
+          if [[ -n "$residual" ]]; then
+            echo "Residual T004 databases detected: $residual" >&2
+            exit 1
+          fi
       - run: cd backend && cargo build --release --locked
   cargo-audit:
     runs-on: ubuntu-latest

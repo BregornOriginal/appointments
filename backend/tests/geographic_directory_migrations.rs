@@ -19,6 +19,18 @@ fn through_0013() -> Migrator {
     }
 }
 
+fn expected_server_version() -> String {
+    let version = std::env::var("T004_EXPECTED_SERVER_VERSION")
+        .expect("T004_EXPECTED_SERVER_VERSION must be configured");
+    assert!(
+        version.len() == 6
+            && version.starts_with("17")
+            && version.bytes().all(|byte| byte.is_ascii_digit()),
+        "T004_EXPECTED_SERVER_VERSION must be a six-digit PostgreSQL 17 server_version_num"
+    );
+    version
+}
+
 async fn database() -> (PgPool, PgPool, String) {
     let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be configured");
     let options: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
@@ -30,6 +42,7 @@ async fn database() -> (PgPool, PgPool, String) {
     assert_eq!(options.get_port(), expected_port);
     let expected_marker =
         std::env::var("T004_EXPECTED_MARKER").expect("T004_EXPECTED_MARKER must be configured");
+    let expected_version = expected_server_version();
     let name = format!("bookflow_t004_{}", Uuid::new_v4().simple());
     let admin = PgPoolOptions::new()
         .max_connections(2)
@@ -40,7 +53,7 @@ async fn database() -> (PgPool, PgPool, String) {
         .fetch_one(&admin)
         .await
         .unwrap();
-    assert_eq!(server_version, "170011");
+    assert_eq!(server_version, expected_version);
     let marker: String = sqlx::query_scalar(
         "SELECT marker FROM t004_verification_marker WHERE marker=$1 AND server_version_num=$2",
     )
@@ -65,10 +78,12 @@ async fn database() -> (PgPool, PgPool, String) {
 async fn cleanup(pool: PgPool, admin: PgPool, name: String) {
     pool.close().await;
     let marker = std::env::var("T004_EXPECTED_MARKER").unwrap();
+    let expected_version = expected_server_version();
     let marker_count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM t004_verification_marker WHERE marker=$1 AND server_version_num='170011'",
+        "SELECT count(*) FROM t004_verification_marker WHERE marker=$1 AND server_version_num=$2",
     )
     .bind(marker)
+    .bind(expected_version)
     .fetch_one(&admin)
     .await
     .unwrap();
