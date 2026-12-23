@@ -26,6 +26,26 @@ export interface ClinicMembership {
   status: "active" | "inactive";
   roles: string[];
 }
+export interface CreatedAccount {
+  user_id: string;
+  subject: string;
+  account_type: "clinic-owner" | "professional" | "secretary";
+  clinic_id: string | null;
+}
+export function createAccount(input: {
+  username: string;
+  email: string;
+  first_name: string;
+  last_name: string;
+  temporary_password: string;
+  account_type: CreatedAccount["account_type"];
+  clinic_id?: string;
+}): Promise<CreatedAccount> {
+  return authenticatedRequest("/management/accounts", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
 export interface ProfessionalAccountLinkage {
   clinic_id: string;
   professional_id: string;

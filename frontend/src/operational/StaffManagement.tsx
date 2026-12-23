@@ -8,6 +8,7 @@ import {
   listProfessionals,
   saveClinicMembership,
   unlinkProfessionalAccount,
+  createAccount,
 } from "../api/client";
 import type { ClinicMembership, Professional, ProfessionalAccountLinkage } from "../api/client";
 import { useAuth } from "../auth/AuthProvider";
@@ -247,6 +248,84 @@ export function StaffManagement({ onChanged }: { onChanged?: () => void }) {
         </button>
       )}
     </section>
+  );
+}
+
+export function AccountCreationForm() {
+  const { selectedClinicId, capabilities, refresh } = useOperationalClinic();
+  const [type, setType] = useState<"professional" | "secretary">("secretary");
+  const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
+  const [password, setPassword] = useState("");
+  const [message, setMessage] = useState("");
+  if (!selectedClinicId || !capabilities.manageMemberships) return null;
+  return (
+    <form
+      className="management-form"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        setMessage("");
+        try {
+          await createAccount({
+            username,
+            email,
+            first_name: firstName,
+            last_name: lastName,
+            temporary_password: password,
+            account_type: type,
+            clinic_id: selectedClinicId,
+          });
+          setMessage("Account created. The user must change the temporary password.");
+          setUsername("");
+          setEmail("");
+          setFirstName("");
+          setLastName("");
+          refresh();
+          setPassword("");
+        } catch {
+          setMessage("The account could not be created.");
+        }
+      }}
+    >
+      <h4>Create account</h4>
+      <label>
+        Account type
+        <select value={type} onChange={(e) => setType(e.target.value as typeof type)}>
+          <option value="secretary">Secretary</option>
+          <option value="professional">Professional</option>
+        </select>
+      </label>
+      <label>
+        Username
+        <input required value={username} onChange={(e) => setUsername(e.target.value)} />
+      </label>
+      <label>
+        Email
+        <input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+      </label>
+      <label>
+        First name
+        <input required value={firstName} onChange={(e) => setFirstName(e.target.value)} />
+      </label>
+      <label>
+        Last name
+        <input required value={lastName} onChange={(e) => setLastName(e.target.value)} />
+      </label>
+      <label>
+        Temporary password
+        <input
+          required
+          minLength={8}
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+      </label>
+      <button type="submit">Create account</button>
+      {message && <p role="status">{message}</p>}
+    </form>
   );
 }
 

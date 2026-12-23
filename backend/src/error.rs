@@ -72,6 +72,7 @@ impl IntoResponse for ApiError {
         let (status, code) = match self.0 {
             DomainError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             DomainError::InvalidRequest => (StatusCode::BAD_REQUEST, "invalid_request"),
+            DomainError::DuplicateAccount => (StatusCode::CONFLICT, "duplicate_account"),
             DomainError::AppointmentConflict => (StatusCode::CONFLICT, "appointment_conflict"),
             DomainError::InvalidProfessionalService | DomainError::InvalidServiceDuration => {
                 (StatusCode::BAD_REQUEST, "invalid_request")
@@ -93,6 +94,7 @@ impl IntoResponse for ApiError {
                         "not_found" => "The requested resource was not found.".to_owned(),
                         "forbidden" => "The operation is forbidden.".to_owned(),
                         "invalid_request" => "The request is invalid.".to_owned(),
+                        "duplicate_account" => "An account already exists.".to_owned(),
                         "outside_schedule" => {
                             "The requested time is outside the professional schedule.".to_owned()
                         }

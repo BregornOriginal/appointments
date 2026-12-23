@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use bookflow_backend::{
+    account_provisioning::{AccountProvisioningService, KeycloakAdminClient},
     administrative_bootstrap,
     auth::AuthConfig,
     clinic_application::ClinicApplicationService,
@@ -45,18 +46,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(PostgresClinicMembershipRepository::new(pool.clone())),
         Arc::new(PostgresGuardedMembershipMutationAdapter::new(pool.clone())),
     ));
-    let app = bookflow_backend::http::router_with_platform_and_professionals_and_services_and_associations_and_schedule(
+    let identity_repository: Arc<dyn bookflow_backend::identity::IdentityRepository> =
+        Arc::new(PostgresIdentityRepository::new(pool.clone()));
+    let auth_config = AuthConfig {
+        keys: Arc::new(std::collections::HashMap::new()),
+        discovery_url: config.auth_discovery_url,
+        auth_allow_http: config.auth_allow_http,
+        auth_allowed_jwks_origin: config.auth_allowed_jwks_origin,
+        provider: Some(Arc::new(provider)),
+        issuer: config.auth_issuer.clone(),
+        audience: config.auth_audience,
+    };
+    let app = bookflow_backend::http::router_with_account_provisioning(bookflow_backend::http::router_with_platform_and_professionals_and_services_and_associations_and_schedule(
         Arc::new(PostgresAppointmentRepository::new(pool.clone())),
-        Arc::new(PostgresIdentityRepository::new(pool.clone())),
-        AuthConfig {
-            keys: Arc::new(std::collections::HashMap::new()),
-            discovery_url: config.auth_discovery_url,
-            auth_allow_http: config.auth_allow_http,
-            auth_allowed_jwks_origin: config.auth_allowed_jwks_origin,
-            provider: Some(Arc::new(provider)),
-            issuer: config.auth_issuer.clone(),
-            audience: config.auth_audience.clone(),
-        },
+        identity_repository.clone(),
+        auth_config.clone(),
         clinic_service,
         Arc::new(PlatformAdministrationService::new(pool.clone())),
         Arc::new(GuardedProfessionalService::new(pool.clone())),
@@ -64,7 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(GuardedProfessionalServiceAssociationService::new(pool.clone())),
         Arc::new(GuardedScheduleService::new(pool.clone())),
         Arc::new(GuardedProfessionalAccountService::new(pool.clone())),
-    );
+    ), Arc::new(AccountProvisioningService::new(pool.clone(), KeycloakAdminClient::new(config.administrative_bootstrap.admin_base_url.clone(), config.administrative_bootstrap.admin_username.clone().ok_or("missing Keycloak admin username")?, config.administrative_bootstrap.admin_password.clone().ok_or("missing Keycloak admin password")?), config.auth_issuer.clone())), identity_repository, auth_config);
     let listener = tokio::net::TcpListener::bind(config.bind_address).await?;
     axum::serve(listener, app).await?;
     Ok(())

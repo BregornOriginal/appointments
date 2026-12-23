@@ -1,6 +1,6 @@
 /* eslint-disable react-hooks/set-state-in-effect */
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { ApiError } from "../api/client";
+import { ApiError, createAccount } from "../api/client";
 import {
   createAdminClinic,
   assignClinicOwner,
@@ -670,6 +670,7 @@ export function PlatformAdministration({
           >
             Nueva clínica
           </button>
+          <PlatformOwnerCreation />
           {formOpen && (
             <form className="clinic-form" onSubmit={submitClinic}>
               <label>
@@ -784,5 +785,73 @@ export function PlatformAdministration({
         </div>
       )}
     </section>
+  );
+}
+
+function PlatformOwnerCreation() {
+  const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
+  const [password, setPassword] = useState("");
+  const [message, setMessage] = useState("");
+  return (
+    <form
+      className="management-form"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        setMessage("");
+        try {
+          await createAccount({
+            username,
+            email,
+            first_name: firstName,
+            last_name: lastName,
+            temporary_password: password,
+            account_type: "clinic-owner",
+          });
+          setMessage("Clinic-owner account created.");
+        } catch {
+          setMessage("The account could not be created.");
+        }
+      }}
+    >
+      <h3>Create clinic-owner account</h3>
+      <input
+        required
+        placeholder="Username"
+        value={username}
+        onChange={(e) => setUsername(e.target.value)}
+      />
+      <input
+        required
+        type="email"
+        placeholder="Email"
+        value={email}
+        onChange={(e) => setEmail(e.target.value)}
+      />
+      <input
+        required
+        placeholder="First name"
+        value={firstName}
+        onChange={(e) => setFirstName(e.target.value)}
+      />
+      <input
+        required
+        placeholder="Last name"
+        value={lastName}
+        onChange={(e) => setLastName(e.target.value)}
+      />
+      <input
+        required
+        minLength={8}
+        type="password"
+        placeholder="Temporary password"
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+      />
+      <button type="submit">Create account</button>
+      {message && <p role="status">{message}</p>}
+    </form>
   );
 }

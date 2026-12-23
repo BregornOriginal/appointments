@@ -9,7 +9,11 @@ import {
   ServiceManagement,
 } from "./ManagementViews";
 import { ScheduleManagement } from "./ScheduleManagement";
-import { ProfessionalAccountManagement, StaffManagement } from "./StaffManagement";
+import {
+  AccountCreationForm,
+  ProfessionalAccountManagement,
+  StaffManagement,
+} from "./StaffManagement";
 
 export function OperationalWorkspace({ onCatalogChanged }: { onCatalogChanged?: () => void }) {
   const auth = useAuth();
@@ -170,6 +174,7 @@ export function OperationalWorkspace({ onCatalogChanged }: { onCatalogChanged?: 
               {view === "staff" && (
                 <>
                   <StaffManagement onChanged={onCatalogChanged} />
+                  <AccountCreationForm />
                   <ProfessionalAccountManagement />
                 </>
               )}

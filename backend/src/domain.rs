@@ -109,6 +109,8 @@ pub enum DomainError {
     NotFound,
     #[error("The request is invalid")]
     InvalidRequest,
+    #[error("An account already exists")]
+    DuplicateAccount,
     #[error("Service duration must be positive")]
     InvalidServiceDuration,
     #[error("The professional does not offer the requested service for this clinic")]

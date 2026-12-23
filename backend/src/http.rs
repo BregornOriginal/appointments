@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
+    account_provisioning::{AccountProvisioningService, CreateAccountInput, ProvisioningError},
     application::{AppointmentRepository, book},
     auth::AuthenticatedIdentity,
     clinic::{
@@ -461,6 +462,80 @@ pub fn router_with_platform_and_professionals_and_services_and_associations_and_
             .layer(axum::Extension(identity_repository.clone()))
             .layer(axum::Extension(account_service)),
     )
+}
+
+pub fn router_with_account_provisioning(
+    router: Router,
+    service: Arc<AccountProvisioningService>,
+    identity_repository: Arc<dyn IdentityRepository>,
+    auth: crate::auth::AuthConfig,
+) -> Router {
+    router
+        .route(
+            "/api/v1/management/accounts",
+            axum::routing::post(create_account),
+        )
+        .layer(axum::Extension(service))
+        .layer(axum::Extension(identity_repository))
+        .layer(axum::Extension(auth))
+}
+
+async fn create_account(
+    Extension(service): Extension<Arc<AccountProvisioningService>>,
+    identity: AuthenticatedIdentity,
+    Extension(identity_repository): Extension<Arc<dyn IdentityRepository>>,
+    Json(input): Json<CreateAccountInput>,
+) -> Result<
+    (
+        StatusCode,
+        Json<crate::account_provisioning::CreatedAccount>,
+    ),
+    ApiError,
+> {
+    let actor = resolve_user_id(identity_repository.as_ref(), &identity)
+        .await
+        .map_err(|_| ApiError(crate::domain::DomainError::Forbidden))?;
+    let actor_id = UserId::new(actor);
+    service
+        .create(actor_id, input)
+        .await
+        .map(|v| (StatusCode::CREATED, Json(v)))
+        .map_err(map_provisioning_error)
+}
+
+fn map_provisioning_error(error: ProvisioningError) -> ApiError {
+    ApiError(match error {
+        ProvisioningError::Invalid => crate::domain::DomainError::InvalidRequest,
+        ProvisioningError::Forbidden => crate::domain::DomainError::Forbidden,
+        ProvisioningError::Duplicate => crate::domain::DomainError::DuplicateAccount,
+        _ => crate::domain::DomainError::Internal,
+    })
+}
+
+#[cfg(test)]
+mod account_provisioning_http_tests {
+    use super::*;
+    #[test]
+    fn maps_invalid_to_bad_request_domain_error() {
+        assert!(matches!(
+            map_provisioning_error(ProvisioningError::Invalid).0,
+            crate::domain::DomainError::InvalidRequest
+        ));
+    }
+    #[test]
+    fn maps_forbidden_to_forbidden_domain_error() {
+        assert!(matches!(
+            map_provisioning_error(ProvisioningError::Forbidden).0,
+            crate::domain::DomainError::Forbidden
+        ));
+    }
+    #[test]
+    fn maps_duplicate_to_conflict_domain_error() {
+        assert!(matches!(
+            map_provisioning_error(ProvisioningError::Duplicate).0,
+            crate::domain::DomainError::DuplicateAccount
+        ));
+    }
 }
 
 fn professional_account_routes() -> Router {
