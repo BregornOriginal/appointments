@@ -127,11 +127,11 @@ PostgreSQL only. The live isolated environment remains at frontend
 frontend were redeployed without recreating PostgreSQL or Keycloak. Both
 clinics remain draft and the existing confirmed appointment was preserved.
 Automated evidence is recorded in
-[m6-regression-log.md](m6-regression-log.md); visual/manual acceptance must
+[development-summary.md](development-summary.md); visual/manual acceptance must
 remain independently recorded and is not inferred from automated tests.
 
 Manual cases remain **pending** until an independent operator records evidence.
-Use [m6-regression-log.md](m6-regression-log.md) for automated evidence and a
+Use [development-summary.md](development-summary.md) for automated evidence and a
 separate sanitized browser record for these cases. Do not record tokens,
 passwords, private keys, or raw authorization headers.
 
@@ -144,4 +144,4 @@ not a production defect. R07 confirmed secondary-Owner staff isolation and
 clinic-name display, and the operator explicitly confirmed clinic-selector
 exclusivity: only Clínica BookFlow M6 Secundaria appeared for
 `m6-owner-secondary`. See the consolidated evidence in
-[m6-uat-findings.md](m6-uat-findings.md).
+[development-summary.md](development-summary.md).
