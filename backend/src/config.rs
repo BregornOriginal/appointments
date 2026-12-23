@@ -8,6 +8,28 @@ pub struct Config {
     pub auth_allowed_jwks_origin: Option<String>,
     pub auth_issuer: String,
     pub auth_audience: String,
+    pub administrative_bootstrap: AdministrativeBootstrapConfig,
+}
+
+#[derive(Clone)]
+pub struct AdministrativeBootstrapConfig {
+    pub enabled: bool,
+    pub admin_base_url: String,
+    pub admin_username: Option<String>,
+    pub admin_password: Option<String>,
+    pub username: String,
+    pub email: String,
+    pub subject: String,
+    pub marker: String,
+    pub operational: Vec<TrustedIdentityConfig>,
+}
+
+#[derive(Clone)]
+pub struct TrustedIdentityConfig {
+    pub username: String,
+    pub email: String,
+    pub subject: String,
+    pub marker: String,
 }
 
 impl Config {
@@ -29,6 +51,44 @@ impl Config {
             .map_err(|_| "BOOKFLOW_AUTH_ISSUER must be set".to_owned())?;
         let auth_audience = env::var("BOOKFLOW_AUTH_AUDIENCE")
             .map_err(|_| "BOOKFLOW_AUTH_AUDIENCE must be set".to_owned())?;
+        let enabled = env::var("BOOKFLOW_ADMIN_BOOTSTRAP_ENABLED")
+            .map(|value| value != "false")
+            .unwrap_or(true);
+        let bootstrap = AdministrativeBootstrapConfig {
+            enabled,
+            admin_base_url: env::var("BOOKFLOW_ADMIN_BOOTSTRAP_KEYCLOAK_URL")
+                .unwrap_or_else(|_| "http://keycloak:8080".to_owned()),
+            admin_username: env::var("BOOKFLOW_ADMIN_BOOTSTRAP_KEYCLOAK_USERNAME").ok(),
+            admin_password: env::var("BOOKFLOW_ADMIN_BOOTSTRAP_KEYCLOAK_PASSWORD").ok(),
+            username: env::var("BOOKFLOW_ADMIN_BOOTSTRAP_USERNAME")
+                .unwrap_or_else(|_| "global-admin".to_owned()),
+            email: env::var("BOOKFLOW_ADMIN_BOOTSTRAP_EMAIL")
+                .unwrap_or_else(|_| "global-admin@bookflow.local.invalid".to_owned()),
+            subject: env::var("BOOKFLOW_ADMIN_BOOTSTRAP_SUBJECT")
+                .unwrap_or_else(|_| "10000000-0000-4000-8000-000000000002".to_owned()),
+            marker: env::var("BOOKFLOW_ADMIN_BOOTSTRAP_MARKER")
+                .unwrap_or_else(|_| "bookflow-administrative-bootstrap-v1".to_owned()),
+            operational: vec![
+                TrustedIdentityConfig {
+                    username: "clinic-owner".into(),
+                    email: "clinic-owner@bookflow.local.invalid".into(),
+                    subject: "10000000-0000-4000-8000-000000000003".into(),
+                    marker: "bookflow-operational-clinic-owner-v1".into(),
+                },
+                TrustedIdentityConfig {
+                    username: "secretary".into(),
+                    email: "secretary@bookflow.local.invalid".into(),
+                    subject: "10000000-0000-4000-8000-000000000004".into(),
+                    marker: "bookflow-operational-secretary-v1".into(),
+                },
+                TrustedIdentityConfig {
+                    username: "professional".into(),
+                    email: "professional@bookflow.local.invalid".into(),
+                    subject: "10000000-0000-4000-8000-000000000005".into(),
+                    marker: "bookflow-operational-professional-v1".into(),
+                },
+            ],
+        };
         Ok(Self {
             bind_address,
             database_url,
@@ -37,6 +97,7 @@ impl Config {
             auth_allowed_jwks_origin,
             auth_issuer,
             auth_audience,
+            administrative_bootstrap: bootstrap,
         })
     }
 }

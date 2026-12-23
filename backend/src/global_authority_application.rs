@@ -210,3 +210,61 @@ async fn insert_audit(
         .map_err(map_db)?;
     Ok(())
 }
+
+pub(crate) async fn bootstrap_in_transaction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    target: UserId,
+    operator_id: &str,
+) -> Result<(), GlobalAuthorityApplicationError> {
+    if operator_id.trim().is_empty() {
+        return Err(GlobalAuthorityApplicationError::InvalidOperator);
+    }
+    let linked: Option<bool> =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM user_auth_identities WHERE user_id=$1)")
+            .bind(target.as_uuid())
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(map_db)?;
+    if linked != Some(true) {
+        return Err(if linked.is_none() {
+            GlobalAuthorityApplicationError::UserNotFound
+        } else {
+            GlobalAuthorityApplicationError::UserNotLinked
+        });
+    }
+    if PostgresGlobalAuthorityRepository::get_in_transaction(tx, target)
+        .await?
+        .is_some()
+    {
+        return Err(GlobalAuthorityApplicationError::Persistence(
+            GlobalAuthorityPersistenceError::Integrity(
+                "bootstrap target already has historical authority".into(),
+            ),
+        ));
+    }
+    let result =
+        sqlx::query("INSERT INTO global_administrators(user_id,status) VALUES ($1,'active')")
+            .bind(target.as_uuid())
+            .execute(&mut **tx)
+            .await
+            .map_err(map_db)?;
+    if result.rows_affected() != 1 {
+        return Err(GlobalAuthorityApplicationError::Persistence(
+            GlobalAuthorityPersistenceError::Integrity(
+                "bootstrap authority insert affected an unexpected number of rows".into(),
+            ),
+        ));
+    }
+    let persisted = PostgresGlobalAuthorityRepository::get_in_transaction(tx, target)
+        .await?
+        .ok_or(GlobalAuthorityPersistenceError::NotFound)?;
+    insert_audit(
+        tx,
+        operator_id,
+        "grant",
+        target,
+        serde_json::Value::Null,
+        state_json(Some(&persisted)),
+    )
+    .await
+}

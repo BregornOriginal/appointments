@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use bookflow_backend::{
+    administrative_bootstrap,
     auth::AuthConfig,
     clinic_application::ClinicApplicationService,
     clinic_persistence::{
@@ -31,6 +32,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect(&config.database_url)
         .await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
+    administrative_bootstrap::run(&pool, &config.auth_issuer, &config.administrative_bootstrap)
+        .await?;
     let provider = bookflow_backend::auth::JwksProvider::new(
         config.auth_discovery_url.clone(),
         config.auth_issuer.clone(),

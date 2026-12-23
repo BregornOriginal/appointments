@@ -21,35 +21,63 @@
       "config": {"included.custom.audience": "bookflow-api", "access.token.claim": "true", "id.token.claim": "false"}
     }]
   }],
+  "components": {
+    "org.keycloak.userprofile.UserProfileProvider": [{
+      "name": "declarative-user-profile",
+      "providerId": "declarative-user-profile",
+      "config": {
+        "kc.user.profile.config": ["{\"attributes\":[{\"name\":\"username\",\"displayName\":\"${username}\",\"validations\":{\"length\":{\"min\":3,\"max\":255},\"username-prohibited-characters\":{},\"up-username-not-idn-homograph\":{}},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]},\"multivalued\":false},{\"name\":\"email\",\"displayName\":\"${email}\",\"validations\":{\"email\":{},\"length\":{\"max\":255}},\"required\":{\"roles\":[\"user\"]},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]},\"multivalued\":false},{\"name\":\"firstName\",\"displayName\":\"${firstName}\",\"validations\":{\"length\":{\"max\":255},\"person-name-prohibited-characters\":{}},\"required\":{\"roles\":[\"user\"]},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]},\"multivalued\":false},{\"name\":\"lastName\",\"displayName\":\"${lastName}\",\"validations\":{\"length\":{\"max\":255},\"person-name-prohibited-characters\":{}},\"required\":{\"roles\":[\"user\"]},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]},\"multivalued\":false},{\"name\":\"bookflow_bootstrap_marker\",\"displayName\":\"BookFlow bootstrap marker\",\"permissions\":{\"view\":[\"admin\"],\"edit\":[\"admin\"]},\"multivalued\":false}],\"groups\":[{\"name\":\"user-metadata\",\"displayHeader\":\"User metadata\",\"displayDescription\":\"Attributes, which refer to user metadata\"}],\"unmanagedAttributePolicy\":\"ADMIN_VIEW\"}"]
+      }
+    }]
+  },
   "users": [{
+    "id": "10000000-0000-4000-8000-000000000001",
     "username": "patient",
     "enabled": true,
     "email": "patient@example.invalid",
     "emailVerified": true,
+    "firstName": "Paciente",
+    "lastName": "Demo",
     "credentials": [{"type": "password", "value": "local-only-password", "temporary": false}]
   }, {
+    "id": "10000000-0000-4000-8000-000000000002",
     "username": "global-admin",
     "enabled": true,
     "email": "global-admin@bookflow.local.invalid",
     "emailVerified": true,
+    "firstName": "Administrador",
+    "lastName": "Global",
+    "attributes": {"bookflow_bootstrap_marker": ["bookflow-administrative-bootstrap-v1"]},
     "credentials": [{"type": "password", "value": "global-admin-local-only", "temporary": false}]
   }, {
+    "id": "10000000-0000-4000-8000-000000000003",
     "username": "clinic-owner",
     "enabled": true,
     "email": "clinic-owner@bookflow.local.invalid",
     "emailVerified": true,
+    "firstName": "Propietario",
+    "lastName": "Demo",
+    "attributes": {"bookflow_bootstrap_marker": ["bookflow-operational-clinic-owner-v1"]},
     "credentials": [{"type": "password", "value": "clinic-owner-local-only", "temporary": false}]
   }, {
+    "id": "10000000-0000-4000-8000-000000000004",
     "username": "secretary",
     "enabled": true,
     "email": "secretary@bookflow.local.invalid",
     "emailVerified": true,
+    "firstName": "Secretaria",
+    "lastName": "Demo",
+    "attributes": {"bookflow_bootstrap_marker": ["bookflow-operational-secretary-v1"]},
     "credentials": [{"type": "password", "value": "secretary-local-only", "temporary": false}]
   }, {
+    "id": "10000000-0000-4000-8000-000000000005",
     "username": "professional",
     "enabled": true,
     "email": "professional@bookflow.local.invalid",
     "emailVerified": true,
+    "firstName": "Profesional",
+    "lastName": "Demo",
+    "attributes": {"bookflow_bootstrap_marker": ["bookflow-operational-professional-v1"]},
     "credentials": [{"type": "password", "value": "professional-local-only", "temporary": false}]
   }]
 }

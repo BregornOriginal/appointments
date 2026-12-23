@@ -1,3 +1,4 @@
+pub mod administrative_bootstrap;
 pub mod application;
 pub mod auth;
 pub mod clinic;
