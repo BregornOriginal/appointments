@@ -39,3 +39,52 @@ The M5 and M6 isolated UAT configurations remain available for historical operat
 - `quality.md` — local and CI quality commands and accepted CI reference.
 - `adr/` and `security/` — active architectural and security records.
 - `m6-uat-guide.md` and `m6-uat-environment-record.md` — retained historical UAT operation references.
+
+## Local academic demonstration identities
+
+The canonical local realm contains fictional, local-only accounts. Keycloak
+authenticates them; it does not grant BookFlow permissions through realm roles.
+
+| Profile | Username | Password |
+|---|---|---|
+| Patient | `patient` | `local-only-password` |
+| Global administrator | `global-admin` | `global-admin-local-only` |
+| Clinic owner | `clinic-owner` | `clinic-owner-local-only` |
+| Secretary | `secretary` | `secretary-local-only` |
+| Professional | `professional` | `professional-local-only` |
+
+The supported manual sequence is:
+
+1. Start the canonical Compose project and log in once with each identity. The
+   normal authenticated request to `POST /api/v1/me/provision` creates the local
+   identity mapping. Do not insert identity rows directly into PostgreSQL.
+2. As `global-admin`, use the existing `bookflow-admin` CLI after provisioning:
+   `bookflow-admin grant --user-id <global-admin-user-id> --operator-id academic-demo`.
+   Verify with `bookflow-admin list`. The internal user ID must come from the
+   authenticated application, not from the Keycloak username or subject.
+3. In the frontend Platform Administration view, create a clinic through the
+   platform workflow, record `<clinic-id>`, and assign `clinic-owner` through
+   the owner workflow. The equivalent REST resources are
+   `POST /api/v1/admin/clinics` and
+   `PUT /api/v1/admin/clinics/<clinic-id>/owners/<user-id>`.
+4. As `clinic-owner`, use the Operational workspace to create a professional
+   and service, associate them, and save the professional schedule. The REST
+   resources are under `/api/v1/management/clinics/<clinic-id>/professionals`,
+   `/services`, the professional-service association route, and
+   `/professionals/<professional-id>/schedule`.
+5. As `clinic-owner`, use Staff to assign the already-provisioned secretary an
+   active `secretary` membership and the professional an active `professional`
+   membership. Then use the explicit professional account-link workflow for
+   the professional's internal user ID. Membership and linkage are application
+   workflows; Keycloak roles are not substitutes.
+6. As `patient`, use the public clinic and availability views and create an
+   appointment through `POST /api/v1/appointments`. The request contains the
+   clinic, professional, service, and start time; it never contains
+   `patient_id`.
+
+The frontend supports platform clinic/owner administration, operational
+professional/service/association/schedule management, staff membership and
+professional linkage, public availability, and patient booking. The CLI only
+supports global-authority `grant`, `revoke`, and `list`. The current application
+does not provide a CLI for clinic creation or operational setup; those actions
+must use the authenticated frontend/API workflows above.
