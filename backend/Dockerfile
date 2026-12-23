@@ -26,5 +26,6 @@ FROM debian:bookworm-slim AS runtime
 RUN useradd --system --create-home --uid 10001 bookflow && apt-get update && apt-get install -y --no-install-recommends ca-certificates wget && rm -rf /var/lib/apt/lists/*
 USER bookflow
 COPY --from=build /workspace/target/release/bookflow-backend /usr/local/bin/bookflow-backend
+COPY --from=build /workspace/target/release/bookflow-admin /usr/local/bin/bookflow-admin
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/bookflow-backend"]
