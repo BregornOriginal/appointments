@@ -38,4 +38,4 @@ The M5 and M6 isolated UAT configurations remain available for historical operat
 - `docker.md` — canonical local Compose operation.
 - `quality.md` — local and CI quality commands and accepted CI reference.
 - `adr/` and `security/` — active architectural and security records.
-- `m5-uat-guide.md`, `m6-uat-guide.md`, and `m6-uat-environment-record.md` — retained UAT operation references pending the next cleanup decision.
+- `m6-uat-guide.md` and `m6-uat-environment-record.md` — retained historical UAT operation references.

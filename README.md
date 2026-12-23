@@ -7,19 +7,15 @@
 
 Requirements: Docker Desktop with Docker Compose v2. Run these commands from the repository root.
 
-The backend requires `BOOKFLOW_AUTH_SECRET` to contain at least 32 bytes. Set it in the current shell; do not commit it or put it in the frontend configuration.
-
 ### PowerShell
 
 ```powershell
-$env:BOOKFLOW_AUTH_SECRET = "bookflow-local-secret-change-this-2026-32-bytes"
 docker compose -p bookflow-demo up --build
 ```
 
 ### Bash
 
 ```bash
-export BOOKFLOW_AUTH_SECRET='bookflow-local-secret-change-this-2026-32-bytes'
 docker compose -p bookflow-demo up --build
 ```
 
@@ -52,8 +48,6 @@ If PostgreSQL reports that `global/pg_control` is missing or that the database s
 ```powershell
 docker compose -p bookflow-demo logs database
 ```
-
-The JWT secret must be set again whenever a new PowerShell or Bash session is opened.
 
 ## BookFlow M2.1c Keycloak smoke test
 

@@ -102,6 +102,5 @@ networks:
     driver: bridge
 volumes:
   postgres_data:
-    name: bookflow_m24_postgres_data
   cargo_registry:
   cargo_git:

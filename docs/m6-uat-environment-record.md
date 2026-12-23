@@ -36,7 +36,6 @@ Operator URLs are [frontend](http://localhost:8083) and
 
 The database is mounted at `bookflow_m6_uat_postgres_data`, labelled by Docker
 Compose project `bookflow-m6-uat`. It is distinct from
-`bookflow_m5_uat_postgres_data` and `bookflow_m24_postgres_data`.
 
 ## Database and migrations
 
@@ -84,9 +83,8 @@ No manual business acceptance was performed.
 ## Environment protection
 
 The pre- and post-deployment Docker inventories showed the M5 containers
-unchanged and stopped, with `bookflow_m5_uat_postgres_data` retaining its
-`bookflow-m5-uat` Compose label. The historical `appointments-*` containers and
-`bookflow_m24_postgres_data` were not started, stopped, recreated, or removed.
+unchanged and stopped. The historical `appointments-*` containers were not
+started, stopped, recreated, or removed.
 No Docker prune or volume deletion was executed.
 
 ## M6.7-REDEPLOY corrected release candidate

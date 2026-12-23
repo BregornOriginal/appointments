@@ -8,15 +8,13 @@ that manual browser acceptance has been executed.
 The M6 environment uses only the repository Compose files below:
 
 ```powershell
-$env:BOOKFLOW_AUTH_SECRET = "set-a-local-value-of-at-least-32-bytes"
 docker compose -f compose.yaml -f compose.m6-uat.yaml -p bookflow-m6-uat up --build -d
 docker compose -f compose.yaml -f compose.m6-uat.yaml -p bookflow-m6-uat ps
 ```
 
 The override uses frontend `http://localhost:8083`, Keycloak
 `http://localhost:8183`, realm `bookflow-local`, and the dedicated volume
-`bookflow_m6_uat_postgres_data`. Do not use `compose.m5-uat.yaml`,
-`bookflow-m5-uat`, `bookflow_m5_uat_postgres_data`, or any `appointments-*`
+`bookflow_m6_uat_postgres_data`. Do not use any historical `appointments-*`
 project for this guide. Do not run the commands above until manual UAT is
 authorized.
 
