@@ -73,6 +73,34 @@ services:
       keycloak: { condition: service_healthy }
     ports: ["127.0.0.1:8081:8080"]
     networks: [bookflow, edge]
+  demo-provision:
+    image: postgres:17-alpine
+    profiles: [demo]
+    environment:
+      PGHOST: database
+      PGPORT: 5432
+      PGDATABASE: ${POSTGRES_DB:-bookflow}
+      PGUSER: ${POSTGRES_USER:-bookflow}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-bookflow}
+      BOOKFLOW_AUTH_ISSUER: ${BOOKFLOW_AUTH_ISSUER:-http://localhost:8180/realms/bookflow-local}
+      BOOKFLOW_DEMO_PROJECT: ${COMPOSE_PROJECT_NAME:-}
+      BOOKFLOW_DEMO_TARGET: ${BOOKFLOW_DEMO_TARGET:-}
+    volumes:
+      - ./infra/fixtures/bookflow-demo.sql:/fixtures/bookflow-demo.sql:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        until pg_isready; do sleep 1; done
+        test "$${BOOKFLOW_DEMO_PROJECT}" = "bookflow-demo"
+        test "$${BOOKFLOW_DEMO_TARGET}" = "bookflow-demo"
+        test "$$(psql -Atqc 'SELECT current_database()')" = "$${PGDATABASE}"
+        test "$$(psql -Atqc 'SELECT current_user')" = "$${PGUSER}"
+        test "$$(psql -Atqc "SELECT status::text || ':' || operational_identities_completed FROM administrative_bootstrap_state WHERE singleton_key='global'")" = "completed:true"
+        psql -v ON_ERROR_STOP=1 -v issuer="$${BOOKFLOW_AUTH_ISSUER}" -f /fixtures/bookflow-demo.sql
+    depends_on:
+      database: { condition: service_healthy }
+      backend: { condition: service_healthy }
+    networks: [bookflow]
   backend-quality:
     build:
       context: ./backend
