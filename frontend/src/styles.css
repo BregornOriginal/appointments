@@ -13,6 +13,27 @@ body {
   margin: 0 auto;
   padding: 2rem 1.25rem 4rem;
 }
+.unauthenticated-landing {
+  min-height: 100vh;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 1rem;
+  max-width: 32rem;
+  box-sizing: border-box;
+}
+.unauthenticated-landing h1 {
+  margin-bottom: 0.5rem;
+  text-align: center;
+}
+.unauthenticated-landing .auth-section {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.75rem;
+  width: 100%;
+  margin: 0;
+}
 .app > h1 {
   margin: 0 0 1.5rem;
   color: #123b68;

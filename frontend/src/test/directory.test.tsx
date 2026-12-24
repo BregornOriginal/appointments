@@ -105,7 +105,104 @@ beforeEach(() => {
   vi.restoreAllMocks();
 });
 
+it("renders only the simplified landing page while anonymous", async () => {
+  const calls = installFetch([]);
+  const { container, root } = await renderApp();
+  expect(container.querySelector("h1")?.textContent).toBe("BookFlow");
+  expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+    "Ingresar",
+    "Registrar paciente",
+  ]);
+  expect(calls).toEqual([]);
+  root.unmount();
+  container.remove();
+});
+
+it("keeps login and registration callbacks on the simplified landing page", async () => {
+  const { container, root } = await renderApp();
+  await act(async () => (container.querySelectorAll("button")[0] as HTMLButtonElement).click());
+  await act(async () => (container.querySelectorAll("button")[1] as HTMLButtonElement).click());
+  expect(authState.login).toHaveBeenCalledTimes(1);
+  expect(authState.register).toHaveBeenCalledTimes(1);
+  root.unmount();
+  container.remove();
+});
+
+it("initializes the directory after authentication without remounting", async () => {
+  const calls = installFetch([page([], null)]);
+  const { container, root } = await renderApp();
+  expect(calls).toEqual([]);
+  authState.status = "authenticated";
+  authState.userId = "patient-1";
+  await act(async () => root.render(createElement(App)));
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(calls).toContain("/api/v1/clinics?limit=20");
+  expect(calls).toContain("/generated/georef/provinces.json");
+  expect(calls).toContain("/generated/georef/localities.json");
+  root.unmount();
+  container.remove();
+});
+
+it("clears the session directory and reinitializes after logout and reauthentication", async () => {
+  const calls = installFetch([page([], null), page([], null)]);
+  authState.status = "authenticated";
+  authState.userId = "patient-1";
+  const { container, root } = await renderApp();
+  const firstCount = calls.filter((url) => url.includes("/api/v1/clinics?")).length;
+  authState.status = "anonymous";
+  authState.userId = undefined;
+  await act(async () => root.render(createElement(App)));
+  expect(container.textContent).toBe("BookFlowIngresarRegistrar paciente");
+  authState.status = "authenticated";
+  authState.userId = "patient-2";
+  await act(async () => root.render(createElement(App)));
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(calls.filter((url) => url.includes("/api/v1/clinics?")).length).toBeGreaterThan(
+    firstCount,
+  );
+  root.unmount();
+  container.remove();
+});
+
+it("ignores obsolete directory and geographic callbacks across an identity switch", async () => {
+  const pending: Array<{ url: string; resolve: (response: Response) => void }> = [];
+  globalThis.fetch = vi.fn((input) => {
+    const url = String(input);
+    return new Promise<Response>((resolve) => pending.push({ url, resolve }));
+  }) as typeof fetch;
+  authState.status = "authenticated";
+  authState.userId = "patient-1";
+  const { container, root } = await renderApp();
+  const firstSessionRequests = pending.length;
+  authState.userId = "patient-2";
+  await act(async () => root.render(createElement(App)));
+  authState.status = "anonymous";
+  await act(async () => root.render(createElement(App)));
+  for (const request of pending.splice(0)) {
+    request.resolve(new Response(JSON.stringify({ data: { items: [], next_cursor: null } })));
+  }
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(container.textContent).toBe("BookFlowIngresarRegistrar paciente");
+  expect(pending.length).toBe(0);
+  expect(firstSessionRequests).toBeGreaterThan(0);
+  root.unmount();
+  container.remove();
+});
+
 describe("directory search, geography, and pagination", () => {
+  beforeEach(() => {
+    authState.status = "authenticated";
+    authState.userId = "patient-1";
+  });
   it("renders public summary metadata and selected-card state", async () => {
     installFetch([
       page(

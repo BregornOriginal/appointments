@@ -91,10 +91,28 @@ test("booking client sends only the documented request contract", async () => {
 });
 
 test("discards a stale clinic response after a newer selection", async () => {
-  const pending: Array<{ resolve: (value: Response) => void }> = [];
-  globalThis.fetch = vi.fn(
-    () => new Promise<Response>((resolve) => pending.push({ resolve })),
-  ) as typeof fetch;
+  authState.status = "authenticated";
+  authState.userId = "patient-1";
+  const detailRequests = new Map<string, (value: Response) => void>();
+  let directoryRequests = 0;
+  globalThis.fetch = vi.fn((input) => {
+    const url = String(input);
+    if (url.includes("/api/v1/clinics?") && directoryRequests++ === 0)
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          data: {
+            items: [
+              { id: "1", slug: "old", name: "Old", timezone: "UTC" },
+              { id: "2", slug: "new", name: "New", timezone: "UTC" },
+            ],
+            next_cursor: null,
+          },
+        }),
+      } as Response);
+    const slug = url.split("/api/v1/clinics/")[1];
+    return new Promise<Response>((resolve) => detailRequests.set(slug, resolve));
+  }) as typeof fetch;
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -102,28 +120,14 @@ test("discards a stale clinic response after a newer selection", async () => {
     act(() => root.render(createElement(App)));
   });
   await act(async () => {
-    pending.shift()?.resolve({
-      ok: true,
-      json: async () => ({
-        data: {
-          items: [
-            { id: "1", slug: "old", name: "Old", timezone: "UTC" },
-            { id: "2", slug: "new", name: "New", timezone: "UTC" },
-          ],
-          next_cursor: null,
-        },
-      }),
-    } as Response);
-  });
-  await act(async () => {
     const buttons = [...container.querySelectorAll(".clinic-card button")] as HTMLButtonElement[];
     buttons.find((button) => button.textContent?.includes("Seleccionar clínica"))?.click();
     buttons[1]?.click();
   });
-  const oldRequest = pending.shift();
-  const newRequest = pending.shift();
+  expect(detailRequests.has("old")).toBe(true);
+  expect(detailRequests.has("new")).toBe(true);
   await act(async () => {
-    newRequest?.resolve({
+    detailRequests.get("new")?.({
       ok: true,
       json: async () => ({
         data: {
@@ -135,7 +139,7 @@ test("discards a stale clinic response after a newer selection", async () => {
     } as Response);
   });
   await act(async () => {
-    oldRequest?.resolve({
+    detailRequests.get("old")?.({
       ok: true,
       json: async () => ({
         data: {
@@ -146,7 +150,11 @@ test("discards a stale clinic response after a newer selection", async () => {
       }),
     } as Response);
   });
-  const detailHeading = container.querySelectorAll("h2")[1]?.textContent;
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  const detailHeading = container.querySelector(".clinic-section h2")?.textContent;
   expect(detailHeading).toBe("New");
   root.unmount();
   container.remove();
@@ -267,7 +275,7 @@ test("logout and identity switching invalidate pending appointment responses", a
   expect(container.textContent).not.toContain("stale");
   authState.status = "anonymous";
   await act(async () => root.render(createElement(App)));
-  expect(container.textContent).toContain("Iniciá sesión para consultar tus turnos.");
+  expect(container.textContent).toBe("BookFlowIngresarRegistrar paciente");
   root.unmount();
   container.remove();
 });
