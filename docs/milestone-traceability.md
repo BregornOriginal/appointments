@@ -1,0 +1,141 @@
+# BookFlow milestone traceability: M1–M7
+
+This is the central evidence record for the current delivery branch. It is based on repository source, SQL migrations, named tests, and recorded documents. Original milestone specifications were removed from the working tree, so objectives marked reconstructed are not claims about exact historical wording.
+
+## Evidence vocabulary
+
+`SOURCE_VERIFIED` is directly visible in current source. `MIGRATION_VERIFIED` means that the SQL migration definition has been inspected and its schema constraints, invariants, and database guarantees have been identified. It does not establish that the migration was successfully applied to PostgreSQL or that migration integration tests were executed or passed. `TEST_EXISTS` means a named test is present; it does not imply compilation or execution. `TEST_COMPILED`, `TEST_EXECUTED`, and `TEST_PASSED` require observed results. `CI_EXECUTION_VERIFIED` requires an independently verified GitHub Actions run. `UAT_VERIFIED` requires recorded functional acceptance. `HISTORICAL`, `PARTIALLY_VERIFIED`, `UNVERIFIED`, and `PLANNED` identify historical evidence, gaps, unavailable evidence, or future work.
+
+## Traceability matrix
+
+| Milestone | Requirement / capability | Implementation | Database | API | Tests / evidence | Status |
+|---|---|---|---|---|---|---|
+| M1 | Initial booking foundation; exact original scope unavailable | `backend/src/domain.rs`, `application.rs`, `persistence.rs` | `0001_initial.sql` and foundation migrations | Health and booking routes in `backend/src/http.rs` | `appointment_rules.rs`, `http_postgres.rs`; original acceptance unavailable | PARTIALLY_VERIFIED / HISTORICAL |
+| M2 | Local runtime, frontend/API integration, demonstration OIDC; exact original scope unavailable | `frontend/src/auth/`, `backend/src/auth.rs`, Compose and Keycloak fixtures | `0001`–`0005` | Health, public, booking, identity routes | README M2.4 record and Keycloak smoke documentation; current execution unavailable | HISTORICAL / PARTIALLY_VERIFIED |
+| M3 | Authenticated patient profile and isolation | `backend/src/profile.rs`, identity modules, `http.rs` profile handlers | `0003_identity_foundation.sql`, `0004_identity_provisioning.sql`, `0005_patient_profiles.sql` | `/api/v1/me`, `/profile`, `/provision`, appointments | `identity_persistence.rs`, `http_auth.rs`, profile tests | SOURCE_VERIFIED / TEST_EXISTS |
+| M4 | Clinic authorization, memberships, role boundaries | `clinic_authorization.rs`, `clinic_application.rs`, clinic persistence | `0006_clinic_memberships.sql` | Membership and clinic management routes | `clinic_membership_migrations.rs`, `clinic_membership_repository.rs`, `http_clinic_auth.rs`, `guarded_membership_mutations.rs` | SOURCE_VERIFIED / TEST_EXISTS |
+| M5 | Global authority, clinic lifecycle, auditability | `global_authority*.rs`, `platform_administration.rs` | `0007_global_authority.sql`–`0010_service_operational_audit.sql` | `/api/v1/admin/*` | `global_authority_*`, `platform_administration.rs`, `http_platform_auth.rs` | SOURCE_VERIFIED / TEST_EXISTS; CI_EXECUTION_VERIFIED: UNVERIFIED |
+| M6 | Professionals, services, associations, schedules, linkage, frontend workspace | `professional*.rs`, `service_persistence.rs`, `schedule*.rs`, `professional_account*.rs`, `frontend/src/operational/` | `0011_professional_service_audit.sql`–`0013_professional_account_linkage.sql` | Operational routes in `http.rs` | professional/service/schedule/association/account/concurrency tests; M6 UAT has pending/manual limits | SOURCE_VERIFIED / TEST_EXISTS / PARTIALLY_VERIFIED; CI_EXECUTION_VERIFIED: UNVERIFIED |
+| M7 | Geographic directory and controlled preparation/admission | `georef_*`, `geographic*.rs`, `public_directory.rs`, `backend/src/bin/bookflow-georef*.rs`, `frontend/scripts/prepare-georef.mjs` | `0014_geographic_directory.sql`–`0016_clinic_directory_profile_audit_constraints.sql` | Public directory and clinic profile routes | Geographic migration, acquisition, validation, admission, lifecycle, transaction, storage, authorization, and HTTP tests | SOURCE_VERIFIED / MIGRATION_VERIFIED / TEST_EXISTS; CI_EXECUTION_VERIFIED: UNVERIFIED |
+
+## Capability-level audit
+
+The following rows are deliberately narrower than the milestone summary. `TEST_EXISTS` means the named function is present; it does not mean compilation, execution, or passage.
+
+| Milestone | Capability | Requirement source | Implementation path/symbol | Migration | API | Exact tests | Test prerequisites | Execution evidence | Acceptance status |
+|---|---|---|---|---|---|---|---|---|---|
+| M1 | Appointment creation and domain validation | Reconstructed from current domain/README; original spec unavailable | `backend/src/application.rs::book`, `backend/src/domain.rs::BookingRequest` | `0001_initial.sql` plus appointment schema | `POST /api/v1/appointments` | `backend/tests/appointment_rules.rs`; `backend/tests/http_postgres.rs` | Rust; PostgreSQL for HTTP/persistence test | Historical CI record only | SOURCE_VERIFIED / TEST_EXISTS / PARTIALLY_VERIFIED |
+| M1 | Overlap and temporal integrity | `docs/adr/0001-postgresql-temporal-integrity.md` | `backend/src/persistence.rs`, `domain.rs::booking_end` | Appointment exclusion/temporal constraints in foundation migrations | Appointment create | `backend/tests/service_concurrency.rs`, `temporal_eligibility.rs`, `http_postgres.rs` | PostgreSQL integration database | Historical CI record only | SOURCE_VERIFIED / TEST_EXISTS |
+| M2 | Local runtime and frontend/backend integration | README M2 records; exact spec unavailable | `compose.yaml`, `frontend/src/api/client.ts`, `backend/src/http.rs` | Foundation migrations | `/health`, public and booking routes | frontend Vitest suite; `scripts/keycloak-smoke.ps1` | Node/npm; Docker for runtime smoke | Historical README/smoke records; current run unavailable | HISTORICAL / PARTIALLY_VERIFIED |
+| M2 | OIDC validation | README M2.1c; exact spec unavailable | `backend/src/auth.rs`, `frontend/src/auth/`, `infra/keycloak/` | Identity migrations | Protected routes | `backend/src/auth.rs` unit tests, `backend/tests/http_auth.rs` | Rust; Keycloak only for smoke; test JWKS fixtures for unit tests | Historical smoke documentation | SOURCE_VERIFIED / TEST_EXISTS / HISTORICAL |
+| M3 | Identity provisioning | Development summary | `backend/src/identity/`, `http.rs::provision_me` | `0003_identity_foundation.sql`, `0004_identity_provisioning.sql` | `POST /api/v1/me/provision` | `backend/tests/identity_persistence.rs`, `http_auth.rs` | PostgreSQL for persistence tests | No current execution | SOURCE_VERIFIED / TEST_EXISTS |
+| M3 | Patient profile and isolation | Development summary | `backend/src/profile.rs`, profile handlers | `0005_patient_profiles.sql` | `GET/PUT /api/v1/me/profile` | `identity_persistence.rs`, HTTP auth/profile tests | PostgreSQL and authenticated test identity | No current execution | SOURCE_VERIFIED / TEST_EXISTS |
+| M4 | Membership lifecycle | Development summary | `clinic_application.rs`, `clinic_persistence.rs` | `0006_clinic_memberships.sql` | membership routes | `clinic_membership_migrations.rs`, `clinic_membership_repository.rs`, `guarded_membership_mutations.rs` | PostgreSQL | No current execution | SOURCE_VERIFIED / TEST_EXISTS |
+| M4 | Role and clinic isolation | Development summary | `clinic_authorization.rs::authorize_permission` | `0006_clinic_memberships.sql` | clinic management routes | authorization unit tests, `http_clinic_auth.rs` | Rust unit tests; PostgreSQL HTTP tests | No current execution | SOURCE_VERIFIED / TEST_EXISTS |
+| M5 | Global authority and administration | Development summary | `global_authority*.rs`, `platform_administration.rs` | `0007`–`0010` | `/api/v1/admin/*` | `global_authority_*`, `platform_administration.rs`, `http_platform_auth.rs` | PostgreSQL; CLI tests where named | Historical CI only | SOURCE_VERIFIED / TEST_EXISTS / PARTIALLY_VERIFIED |
+| M5 | Auditability | Development summary | audit application/persistence modules | `0008`–`0010` | Administrative mutation routes | audit migration and HTTP tests | PostgreSQL | No current execution | MIGRATION_VERIFIED / TEST_EXISTS |
+| M6 | Professional management | Development summary | `professional.rs`, `professional_persistence.rs` | `0011`–`0013` | professional routes | `professional_persistence.rs`, `professional_concurrency.rs`, `http_professional_postgres.rs` | PostgreSQL | No current execution | SOURCE_VERIFIED / TEST_EXISTS |
+| M6 | Service management | Development summary | `service_persistence.rs` | `0010`, `0011` | service routes | `service_persistence.rs`, `service_concurrency.rs`, `http_service_postgres.rs` | PostgreSQL | No current execution | SOURCE_VERIFIED / TEST_EXISTS |
+| M6 | Associations and schedules | Development summary | `professional_service_persistence.rs`, `schedule*.rs` | `0011`–`0012` | association/schedule routes | association, schedule persistence/concurrency/authorization tests | PostgreSQL | No current execution | SOURCE_VERIFIED / TEST_EXISTS |
+| M6 | Professional account linkage | Development summary | `professional_account*.rs` | `0013_professional_account_linkage.sql` | professional account routes | `professional_account_*`, `http_professional_account_*` | PostgreSQL | No current execution | SOURCE_VERIFIED / TEST_EXISTS |
+| M6 | Operational frontend workspace | Development summary | `frontend/src/operational/` | N/A | frontend API client routes | `frontend/src/test/operationalCapabilities.test.ts`, management view tests | Node/npm; generated georef assets for full frontend build | No current execution | SOURCE_VERIFIED / TEST_EXISTS |
+| M7 | Acquisition/transport | M7 implementation records unavailable; source-derived | `backend/src/georef_acquisition_transport.rs` | N/A | CLI/internal only | `georef_acquisition_transport_acceptance.rs` functions for policy, TLS, limits, deadlines | Rust unit/acceptance target; no external service for loopback fixtures | No current execution | SOURCE_VERIFIED / TEST_EXISTS |
+| M7 | Raw storage and quarantine | Source-derived | `georef_acquisition_raw_storage.rs`, `georef_acquisition_storage.rs` | N/A | CLI/internal only | raw-storage/storage acceptance functions for collision, substitution, cleanup, uncertainty | Rust; temporary filesystem | No current execution | SOURCE_VERIFIED / TEST_EXISTS |
+| M7 | Normalization, validation, provenance | Source-derived | `georef_normalization.rs`, `georef_validation.rs`, `georef_acquisition.rs` | 0014 snapshot hash fields | CLI/internal only | normalization/validation/acquisition acceptance functions | Rust; JSON fixtures | No current execution | SOURCE_VERIFIED / TEST_EXISTS |
+| M7 | Admission authorization | Source-derived | `georef_admission.rs`, `georef_authorization.rs` | 0014 catalog state | CLI/internal only | `georef_admission_acceptance.rs`, `georef_authorization_acceptance.rs` named acceptance functions | Rust; in-memory candidate fixtures | No current execution | SOURCE_VERIFIED / TEST_EXISTS |
+| M7 | Snapshot persistence and transaction management | Source-derived | `georef_transaction.rs`, `georef_transaction_sqlx.rs` | `0014_geographic_directory.sql` | CLI/internal; no direct public admission route | `georef_transaction_acceptance.rs`, `georef_transaction_api_compatibility.rs` | Rust; SQLx API compatibility; PostgreSQL for SQLx integration | No current execution | SOURCE_VERIFIED / MIGRATION_VERIFIED / TEST_EXISTS |
+| M7 | Lifecycle and retirement | Source-derived | `georef_lifecycle.rs::plan_lifecycle` | 0014 locality lifecycle/triggers | Internal/public consumption only | `georef_lifecycle_acceptance.rs` named retirement/conflict/no-op functions | Rust fixtures; PostgreSQL for migration tests | No current execution | SOURCE_VERIFIED / TEST_EXISTS |
+| M7 | Public directory and profiles | Development summary / source-derived | `public_directory.rs`, `geographic_persistence.rs`, directory handlers | `0014`–`0016` | public clinic routes and directory-profile routes | `public_directory_persistence.rs`, `http_public_directory.rs`, `clinic_directory_profile_audit_migrations.rs` | PostgreSQL; HTTP tests use `TEST_DATABASE_URL` | No current execution | SOURCE_VERIFIED / MIGRATION_VERIFIED / TEST_EXISTS |
+
+## Test-status interpretation
+
+The repository contains test functions, but this audit did not execute them.
+Accordingly, named tests support `TEST_EXISTS` only. `TEST_COMPILED`,
+`TEST_EXECUTED`, `TEST_PASSED`, `CI_EXECUTION_VERIFIED`, and `UAT_VERIFIED` are
+not claimed unless a recorded result explicitly supports them. The historical
+CI run in `docs/quality.md` is evidence about its recorded commit, not current
+branch status.
+
+## Cross-milestone constraints
+
+- PostgreSQL is the temporal/concurrency boundary; see `docs/adr/0001-postgresql-temporal-integrity.md`.
+- Keycloak/OIDC authenticates external identity; local identity, memberships, clinic isolation, and global authority remain BookFlow responsibilities.
+- Appointment creation derives the patient from authenticated identity and must not accept client `patient_id`.
+- Audit rows, ordered migrations, geographic provenance, and geographic lifecycle protections are current architectural constraints.
+
+## Contradictions and evidence limits
+
+The earlier architecture document described identity-provider selection as deferred; I2 corrected it for the implemented local/demo Keycloak integration. The initial API document described only a narrow subset; I3 added the registered route inventory while retaining partial DTO labels. README material contains historical M2 acceptance and quality exceptions, not current CI evidence. M6 records retain pending/manual acceptance limitations. No current production deployment or current full CI execution is recorded.
+
+## Exact high-priority test mappings
+
+These mappings identify test intent only. The repository does not provide individual current execution results for these functions; the CI command is aggregate `cd backend && cargo test --all-targets --all-features` in the `backend-quality` job.
+
+| Capability | Exact test function(s) | Infrastructure / fixture | What is asserted | Evidence |
+|---|---|---|---|---|
+| M6 professional-service associations | `backend/tests/professional_service_associations.rs` and `backend/tests/professional_service_concurrency.rs`; exact functions are listed in the exact-mapping subsection below | PostgreSQL via `TEST_DATABASE_URL`; seeded clinic/professional/service rows | Association persistence, authorization, and concurrency; individual pass unavailable | TEST_EXISTS; CI_EXECUTION_VERIFIED: UNVERIFIED |
+| M6 schedules | `backend/tests/schedule_persistence.rs`, `schedule_concurrency.rs`, `schedule_temporal_characterization.rs`, `professional_schedule_authorization.rs` | PostgreSQL and schedule fixtures | Persistence, concurrent replacement, temporal characterization, and authorization boundaries | TEST_EXISTS; CI_EXECUTION_VERIFIED: UNVERIFIED |
+| M6 professional account linkage | `backend/tests/professional_account_persistence.rs`, `professional_account_concurrency.rs`, `professional_account_migrations.rs`, `http_professional_account_auth.rs`, `http_professional_account_postgres.rs` | PostgreSQL, authenticated identity fixtures | Linkage persistence, concurrency, migration structure, HTTP authorization and persistence | TEST_EXISTS; CI_EXECUTION_VERIFIED: UNVERIFIED |
+| M7 admission authorization | `backend/src/georef_admission_acceptance.rs`, `backend/src/georef_authorization_acceptance.rs` acceptance functions for precedence, operator authentication, cancellation, expiry, single-winner consumption, and reapproval | Rust in-memory candidate/capability fixtures | Admission decisions and capability state transitions | TEST_EXISTS; CI_EXECUTION_VERIFIED: UNVERIFIED |
+| M7 transaction/reconciliation | `backend/src/georef_transaction_acceptance.rs`: `t007_acc_003_novel_candidate_matching_cas_commits`, `cross_cutting_exact_active_noop_has_zero_writes_and_counters`, `bf_m7_033_connection_failure_does_not_attempt_rollback`, `bf_m7_034_cancellation_is_checked_after_start_lock_and_write`, `bf_m7_035_reconciliation_classifies_all_six_outcomes`, `t007_acc_041_rejection_reports_rollback_and_zero_writes`, `t007_acc_050_confirmed_commit_survives_cleanup_failure`, `t007_acc_051_post_dispatch_cancellation_is_uncertain_without_counters` | Rust recording driver; SQLx API compatibility test; PostgreSQL for database tests | Transaction phases, zero-write rejection, cancellation/deadline checks, uncertain commit, reconciliation, and cleanup outcomes | TEST_EXISTS; CI_EXECUTION_VERIFIED: UNVERIFIED |
+| M7 public directory | `backend/tests/public_directory_persistence.rs`: `public_directory_queries_filter_order_paginate_and_preserve_profiles`, `postgres_native_normalization_matches_the_rust_policy`, `invalid_cursor_shape_is_rejected_before_persistence`; `backend/tests/http_public_directory.rs`: `public_directory_http_contract_is_complete` | PostgreSQL via `TEST_DATABASE_URL`; HTTP test router and seeded rows | Filtering/order/pagination, normalization agreement, cursor rejection, and HTTP contract | TEST_EXISTS; CI_EXECUTION_VERIFIED: UNVERIFIED |
+| M7 migration/lifecycle protections | `backend/tests/geographic_directory_migrations.rs`: `clean_install_enforces_relational_and_lifecycle_invariants`, `upgrade_preserves_historical_rows_and_migration_records`, `failed_transaction_rolls_back_schema_changes`; `backend/src/georef_lifecycle_acceptance.rs` named lifecycle cases | PostgreSQL 17 harness for migration tests; Rust fixtures for lifecycle planner | SQL constraints/triggers, upgrade history, rollback, retirement, conflicts, and exact no-op planning | TEST_EXISTS / MIGRATION_VERIFIED; CI_EXECUTION_VERIFIED: UNVERIFIED |
+
+Where a test name is not listed exactly, the referenced file is evidence only that
+further inspection is required; it is not evidence of coverage or success.
+
+For M7 admission and authorization, file-level references in the capability
+matrix provide partial traceability where exact functions are not listed. Full
+capability-level traceability still requires mapping each exact test function to
+its assertions. Test existence does not establish compilation, execution,
+passage, or functional acceptance. These missing granular mappings are recorded
+limitations, not blockers for I4 closure.
+
+### Exact M6 test mappings
+
+- Associations: `backend/tests/professional_service_associations.rs` contains
+  `owner_manages_bidirectional_associations_and_noops`,
+  `inactive_and_cross_clinic_lifecycle_rules_are_enforced`,
+  `association_audit_failure_rolls_back_assignment_and_removal`, and
+  `removing_association_preserves_appointment_and_sequential_booking_requires_reassignment`.
+  `backend/tests/professional_service_concurrency.rs` contains
+  `association_removal_precedes_waiting_booking` and
+  `booking_precedes_association_removal_and_is_preserved`. These use PostgreSQL
+  fixtures and concurrency sessions via `TEST_DATABASE_URL`.
+- Schedules: `backend/tests/schedule_persistence.rs` covers guarded replacement,
+  audit rollback, corrupt-time rejection, and booking revalidation;
+  `schedule_concurrency.rs` covers schedule-replacement/booking ordering; and
+  `professional_schedule_authorization.rs::own_schedule_uses_current_trusted_linkage_and_role_boundaries`
+  covers role/linkage authorization. These use PostgreSQL fixtures and locks.
+- Professional account linkage: `backend/tests/professional_account_persistence.rs`
+  covers linkage lifecycle, inactive professionals, role-loss unlinking, and
+  rollback; `professional_account_migrations.rs::migration_0013_preserves_history_and_enforces_linkage_and_audit_constraints`
+  covers migration constraints; `http_professional_account_auth.rs` covers
+  authentication ordering; and
+  `http_professional_account_postgres.rs::professional_account_http_persists_authorization_conflicts_and_empty_deletes`
+  covers HTTP persistence and authorization. These use PostgreSQL and
+  authenticated fixtures.
+
+## T004 evidence status
+
+`KNOWN FAILURE — NOT REPRODUCIBLE AS-IS`: `scripts/t004-verify.ps1` exports
+`TEST_DATABASE_URL`, `T004_EXPECTED_PORT`, and `T004_EXPECTED_MARKER`, but
+`backend/tests/geographic_directory_migrations.rs` also requires
+`T004_EXPECTED_SERVER_VERSION`. The GitHub workflow supplies `170012`. The local
+procedure therefore fails during test setup unless the missing variable is
+provided by a future authorized script correction. This is an environment
+configuration failure, not evidence of a PostgreSQL product defect. The script,
+test, and workflow remain unchanged.
+
+## GitHub Actions evidence
+
+`.github/workflows/quality.yml` defines the `Quality` workflow, but no
+independently accessible run URL, run ID, date, job log, or commit association
+was available for this audit. Current status is therefore
+`CI_EXECUTION_VERIFIED: UNVERIFIED`. A future record must include workflow, run
+URL/ID, commit SHA, branch, date, job, and relevant result. Do not infer
+individual capability passage from an aggregate backend job.
+
+## Independent recovery
+
+Expected branch: `feat/bookflow-rust-foundation`. Read `AGENTS.md`, `docs/architecture.md`, `docs/domain-rules.md`, this matrix, `docs/geographic-directory-architecture.md`, `docs/api-contracts.md`, `docs/database-migrations-0014-0019.md`, and `docs/quality.md`. Verify routes in `backend/src/http.rs`, authentication in `backend/src/auth.rs`, authorization in `backend/src/clinic_authorization.rs`, persistence in `*_persistence.rs`, migrations in `backend/migrations/`, and intent in `backend/tests/`. Original milestone specifications can only be recovered from Git history if exact historical requirements are needed.

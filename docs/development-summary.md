@@ -15,19 +15,48 @@ This document consolidates the accepted academic development history for the del
 
 ## Accepted architecture and contracts
 
-The application remains a small monorepo with React, Rust, PostgreSQL, and Keycloak for local OIDC. PostgreSQL is the final concurrency boundary for appointment interval overlap using timezone-aware instants and `[start, end)` semantics. Appointment creation derives the patient from authenticated identity; clients do not submit `patient_id`. Conflicts use HTTP `409` with stable code `appointment_conflict`.
+The application is a small monorepo with a React/TypeScript frontend, Rust/Axum
+backend, PostgreSQL persistence through SQLx, and Keycloak for local/demo OIDC.
+PostgreSQL is the final concurrency boundary for appointment interval overlap
+using timezone-aware instants and `[start, end)` semantics. Appointment creation
+derives the patient from authenticated identity; clients do not submit
+`patient_id`. Conflicts use HTTP `409` with stable code `appointment_conflict`.
 
-Clinic authorization is local and explicit. Keycloak authenticates identity but does not replace local clinic memberships. Authorization is deny-by-default. Professional account linkage is explicit and must use authoritative internal identifiers; names, emails, usernames, or external subjects are not lookup substitutes.
+Keycloak authenticates identity but does not replace local identity mappings,
+global authority, clinic memberships, or role checks. Authorization is
+deny-by-default and clinic-scoped. Implemented administrative and operational
+capabilities include global clinic lifecycle, owner and membership management,
+professional/service/association/schedule management, explicit professional
+account linkage, and related audit records. Account linkage must use
+authoritative internal identifiers; names, emails, usernames, or external
+subjects are not lookup substitutes.
+
+The M7 geographic architecture is implemented in the repository as an academic
+directory and preparation pipeline. It has explicit acquisition, raw storage,
+normalization, validation, admission, snapshot, provenance/hash, persistence,
+and lifecycle boundaries, with API and CLI integration points. Acquisition is
+operator-controlled and is not a runtime startup dependency. These modules and
+tools do not by themselves prove production data acquisition or availability.
 
 Migrations remain an ordered historical chain and are intentionally not squashed. The current architecture, API, domain, Docker, quality, ADR, and security documents are the active documentation set.
 
-## Final functional and quality results
+## Evidence status
 
-The accepted baseline passed the seven-job GitHub Actions workflow, run `50965603424`, covering frontend quality/build/test/coverage/security and backend quality/build/audit/license/ban/source checks. This summary records the accepted repository evidence only; it does not claim production readiness.
+The accepted baseline records GitHub Actions run `50965603424` and its seven-job
+quality workflow as historical repository evidence. This summary does not claim
+that the workflow is the latest execution, that pending manual acceptance is
+complete, or that the system is production-ready. Current verification must be
+reported separately as automated, manual, historical, pending, or unverified.
 
 ## Academic limitations and deferred work
 
-The accepted scope is academic and does not establish production readiness. Known limitations include local/demo OIDC credentials and HTTP configuration, limited UI polish, deferred richer appointment and management workflows, absence of payment or price-snapshot behavior, and explicit operational dependencies for geographic acquisition and provenance. Some proposed M7 operational authorization, official data acquisition, importer enablement, and production deployment concerns remain unresolved or deferred.
+The accepted scope is academic and does not establish production readiness. Known
+limitations include local/demo OIDC credentials and HTTP configuration, limited
+UI polish, deferred richer appointment and management workflows, absence of
+payment or price-snapshot behavior, and explicit operational dependencies for
+geographic acquisition and provenance. Some proposed M7 operational
+authorization, official data acquisition, importer enablement, and production
+deployment concerns remain unresolved or deferred.
 
 The M5 and M6 isolated UAT configurations remain available for historical operation. They use separate Compose overrides, ports, volumes, and in the M6 case a dedicated Keycloak realm. They are not the canonical local startup path.
 
@@ -35,6 +64,9 @@ The M5 and M6 isolated UAT configurations remain available for historical operat
 
 - `architecture.md` — system boundaries and components.
 - `api-contracts.md` and `domain-rules.md` — active API and domain contracts.
+- `milestone-traceability.md` — M1–M7 evidence and status matrix.
+- `geographic-directory-architecture.md` — detailed M7 geographic architecture and verification limits.
+- `openapi.yaml` and `database-migrations-0014-0019.md` — API and migration references.
 - `docker.md` — canonical local Compose operation.
 - `quality.md` — local and CI quality commands and accepted CI reference.
 - `adr/` and `security/` — active architectural and security records.
@@ -88,3 +120,25 @@ professional linkage, public availability, and patient booking. The CLI only
 supports global-authority `grant`, `revoke`, and `list`. The current application
 does not provide a CLI for clinic creation or operational setup; those actions
 must use the authenticated frontend/API workflows above.
+
+## Independent review entry point
+
+For a new Coding Agent, read `AGENTS.md`, `docs/architecture.md`,
+`docs/domain-rules.md`, `docs/api-contracts.md`, `docs/openapi.yaml`,
+`docs/database-migrations-0014-0019.md`, `docs/milestone-traceability.md`,
+`docs/geographic-directory-architecture.md`, and `docs/quality.md` in that
+order. The milestone and geographic documents contain the detailed evidence
+matrix and reproducibility procedures; this summary is only the navigation
+entry point.
+
+Current verification gaps are explicit: no independently verified current
+GitHub Actions run is recorded, test names do not prove execution or passage,
+manual UAT remains separate, and local T004 is
+`KNOWN FAILURE — NOT REPRODUCIBLE AS-IS` because the script omits
+`T004_EXPECTED_SERVER_VERSION` required by the migration test. GitHub Actions
+is the primary automated evidence source; local Windows/WSL2/Docker procedures
+are secondary diagnostic/reproduction paths. To identify current CI evidence,
+open `.github/workflows/quality.yml`'s `Quality` workflow in the repository
+Actions history and record the run URL, run ID, commit SHA, branch, date, job,
+and relevant result. Do not infer current status from the historical run noted
+above.

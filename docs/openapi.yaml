@@ -1,0 +1,128 @@
+openapi: 3.1.0
+info:
+  title: BookFlow HTTP API
+  version: 1.0.0
+  description: Verified route inventory from backend/src/http.rs. Private DTO shapes not published by schema generation are explicitly source-derived.
+servers:
+  - url: /
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      security: []
+      operationId: health
+      responses:
+        '200': {description: Health response, content: {application/json: {schema: {$ref: '#/components/schemas/Health'}}}}
+  /api/v1/me:
+    get: {operationId: getMe, responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/me/profile:
+    get: {operationId: getProfile, responses: {$ref: '#/components/responses/SourceDerived200'}}
+    put: {operationId: putProfile, requestBody: {$ref: '#/components/requestBodies/SourceDerivedJson'}, responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/me/provision:
+    post: {operationId: provisionMe, responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/appointments:
+    get: {operationId: listAppointments, responses: {$ref: '#/components/responses/SourceDerived200'}}
+    post: {operationId: createAppointment, requestBody: {$ref: '#/components/requestBodies/CreateAppointment'}, responses: {'201': {$ref: '#/components/responses/SourceDerived201'}, '400': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}}
+  /api/v1/clinics:
+    get: {operationId: listClinics, security: [], responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/clinics/{slug}:
+    get: {operationId: getClinic, security: [], parameters: [{$ref: '#/components/parameters/Slug'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/clinics/{slug}/availability:
+    get: {operationId: getAvailability, security: [], parameters: [{$ref: '#/components/parameters/Slug'}, {$ref: '#/components/parameters/ProfessionalQuery'}, {$ref: '#/components/parameters/ServiceQuery'}, {$ref: '#/components/parameters/DateQuery'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/management/clinics/{clinic_id}/directory-profile:
+    get: {operationId: getDirectoryProfile, parameters: [{$ref: '#/components/parameters/ClinicId'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
+    put: {operationId: putDirectoryProfile, parameters: [{$ref: '#/components/parameters/ClinicId'}], requestBody: {$ref: '#/components/requestBodies/DirectoryProfile'}, responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/me/memberships:
+    get: {operationId: listMyMemberships, responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/management/clinics/{clinic_id}:
+    get: {operationId: getManagementClinic, parameters: [{$ref: '#/components/parameters/ClinicId'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/management/clinics/{clinic_id}/memberships:
+    get: {operationId: listManagementMemberships, parameters: [{$ref: '#/components/parameters/ClinicId'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/management/clinics/{clinic_id}/memberships/{user_id}:
+    put: {operationId: putManagementMembership, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/UserId'}], requestBody: {$ref: '#/components/requestBodies/SourceDerivedJson'}, responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/admin/me:
+    get: {operationId: platformMe, responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/admin/clinics:
+    get: {operationId: platformClinics, responses: {$ref: '#/components/responses/SourceDerived200'}}
+    post: {operationId: platformCreateClinic, requestBody: {$ref: '#/components/requestBodies/SourceDerivedJson'}, responses: {'201': {$ref: '#/components/responses/SourceDerived201'}}}
+  /api/v1/admin/clinics/{clinic_id}:
+    get: {operationId: platformClinicDetail, parameters: [{$ref: '#/components/parameters/ClinicId'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/admin/clinics/{clinic_id}/publish:
+    post: {operationId: publishClinic, parameters: [{$ref: '#/components/parameters/ClinicId'}], responses: {'204': {$ref: '#/components/responses/NoContent'}}}
+  /api/v1/admin/clinics/{clinic_id}/unpublish:
+    post: {operationId: unpublishClinic, parameters: [{$ref: '#/components/parameters/ClinicId'}], responses: {'204': {$ref: '#/components/responses/NoContent'}}}
+  /api/v1/admin/clinics/{clinic_id}/owners:
+    get: {operationId: listOwners, parameters: [{$ref: '#/components/parameters/ClinicId'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/admin/clinics/{clinic_id}/owners/{user_id}:
+    put: {operationId: assignOwner, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/UserId'}], responses: {'204': {$ref: '#/components/responses/NoContent'}}}
+    delete: {operationId: revokeOwner, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/UserId'}], responses: {'204': {$ref: '#/components/responses/NoContent'}}}
+  /api/v1/admin/users/eligible-owners:
+    get: {operationId: eligibleOwners, responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/management/accounts:
+    post: {operationId: createAccount, requestBody: {$ref: '#/components/requestBodies/SourceDerivedJson'}, responses: {'201': {$ref: '#/components/responses/SourceDerived201'}, '400': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}}
+  /api/v1/management/clinics/{clinic_id}/professionals:
+    get: {operationId: listProfessionals, parameters: [{$ref: '#/components/parameters/ClinicId'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
+    post: {operationId: createProfessional, parameters: [{$ref: '#/components/parameters/ClinicId'}], requestBody: {$ref: '#/components/requestBodies/SourceDerivedJson'}, responses: {'201': {$ref: '#/components/responses/SourceDerived201'}}}
+  /api/v1/management/clinics/{clinic_id}/professionals/{professional_id}:
+    get: {operationId: getProfessional, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/ProfessionalId'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
+    patch: {operationId: renameProfessional, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/ProfessionalId'}], requestBody: {$ref: '#/components/requestBodies/SourceDerivedJson'}, responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/management/clinics/{clinic_id}/professionals/{professional_id}/deactivate:
+    post: {operationId: deactivateProfessional, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/ProfessionalId'}], responses: {'204': {$ref: '#/components/responses/NoContent'}}}
+  /api/v1/management/clinics/{clinic_id}/professionals/{professional_id}/reactivate:
+    post: {operationId: reactivateProfessional, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/ProfessionalId'}], responses: {'204': {$ref: '#/components/responses/NoContent'}}}
+  /api/v1/management/clinics/{clinic_id}/services:
+    get: {operationId: listServices, parameters: [{$ref: '#/components/parameters/ClinicId'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
+    post: {operationId: createService, parameters: [{$ref: '#/components/parameters/ClinicId'}], requestBody: {$ref: '#/components/requestBodies/SourceDerivedJson'}, responses: {'201': {$ref: '#/components/responses/SourceDerived201'}}}
+  /api/v1/management/clinics/{clinic_id}/services/{service_id}:
+    get: {operationId: getService, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/ServiceId'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
+    patch: {operationId: updateService, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/ServiceId'}], requestBody: {$ref: '#/components/requestBodies/SourceDerivedJson'}, responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/management/clinics/{clinic_id}/services/{service_id}/deactivate:
+    post: {operationId: deactivateService, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/ServiceId'}], responses: {'204': {$ref: '#/components/responses/NoContent'}}}
+  /api/v1/management/clinics/{clinic_id}/services/{service_id}/reactivate:
+    post: {operationId: reactivateService, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/ServiceId'}], responses: {'204': {$ref: '#/components/responses/NoContent'}}}
+  /api/v1/me/memberships/{clinic_id}/professional/services:
+    get: {operationId: listMyProfessionalServices, parameters: [{$ref: '#/components/parameters/ClinicId'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/management/clinics/{clinic_id}/professionals/{professional_id}/services:
+    get: {operationId: listAssociatedServices, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/ProfessionalId'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/management/clinics/{clinic_id}/services/{service_id}/professionals:
+    get: {operationId: listAssociatedProfessionals, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/ServiceId'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/management/clinics/{clinic_id}/professionals/{professional_id}/services/{service_id}:
+    put: {operationId: assignAssociation, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/ProfessionalId'}, {$ref: '#/components/parameters/ServiceId'}], responses: {'204': {$ref: '#/components/responses/NoContent'}}}
+    delete: {operationId: removeAssociation, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/ProfessionalId'}, {$ref: '#/components/parameters/ServiceId'}], responses: {'204': {$ref: '#/components/responses/NoContent'}}}
+  /api/v1/me/memberships/{clinic_id}/professional:
+    get: {operationId: getMyProfessional, parameters: [{$ref: '#/components/parameters/ClinicId'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/management/clinics/{clinic_id}/professionals/{professional_id}/schedule:
+    get: {operationId: getManagementSchedule, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/ProfessionalId'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
+    put: {operationId: putManagementSchedule, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/ProfessionalId'}], requestBody: {$ref: '#/components/requestBodies/SourceDerivedJson'}, responses: {$ref: '#/components/responses/SourceDerived200'}}
+  /api/v1/management/clinics/{clinic_id}/professionals/{professional_id}/account:
+    get: {operationId: getProfessionalAccount, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/ProfessionalId'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
+    put: {operationId: putProfessionalAccount, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/ProfessionalId'}], requestBody: {$ref: '#/components/requestBodies/SourceDerivedJson'}, responses: {$ref: '#/components/responses/SourceDerived200'}}
+    delete: {operationId: deleteProfessionalAccount, parameters: [{$ref: '#/components/parameters/ClinicId'}, {$ref: '#/components/parameters/ProfessionalId'}], responses: {'204': {$ref: '#/components/responses/NoContent'}}}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT, description: OIDC access token validated by the backend.}
+  parameters:
+    Slug: {name: slug, in: path, required: true, schema: {type: string}}
+    ClinicId: {name: clinic_id, in: path, required: true, schema: {type: string, format: uuid}}
+    UserId: {name: user_id, in: path, required: true, schema: {type: string, format: uuid}}
+    ProfessionalQuery: {name: professional_id, in: query, required: true, schema: {type: string, format: uuid}}
+    ServiceQuery: {name: service_id, in: query, required: true, schema: {type: string, format: uuid}}
+    ProfessionalId: {name: professional_id, in: path, required: true, schema: {type: string, format: uuid}}
+    ServiceId: {name: service_id, in: path, required: true, schema: {type: string, format: uuid}}
+    DateQuery: {name: date, in: query, required: true, schema: {type: string, format: date}}
+  requestBodies:
+    SourceDerivedJson: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SourceDerivedObject'}}}}
+    CreateAppointment: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CreateAppointmentRequest'}}}}
+    DirectoryProfile: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DirectoryProfileReplaceRequest'}}}}
+  responses:
+    SourceDerived200: {description: Successful response; exact private DTO shape is source-derived.}
+    SourceDerived201: {description: Created response; exact private DTO shape is source-derived.}
+    NoContent: {description: Successful mutation with no response body.}
+    Error: {description: BookFlow error response, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  schemas:
+    Health: {type: object, required: [status], properties: {status: {type: string, const: ok}}}
+    SourceDerivedObject: {type: object, additionalProperties: true, description: Exact fields require verification from the private handler DTO.}
+    CreateAppointmentRequest: {type: object, additionalProperties: false, required: [clinic_id, professional_id, service_id, starts_at], properties: {clinic_id: {type: string, format: uuid}, professional_id: {type: string, format: uuid}, service_id: {type: string, format: uuid}, starts_at: {type: string, format: date-time}}}
+    DirectoryProfileReplaceRequest: {type: object, additionalProperties: false, required: [locality_id, address_line, postal_code, public_phone, public_email, website_url, short_description], properties: {locality_id: {type: [string, 'null']}, address_line: {type: [string, 'null']}, postal_code: {type: [string, 'null']}, public_phone: {type: [string, 'null']}, public_email: {type: [string, 'null']}, website_url: {type: [string, 'null']}, short_description: {type: [string, 'null']}}}
+    Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
