@@ -128,6 +128,7 @@ export function App() {
   const [profileMessage, setProfileMessage] = useState("");
   const [profileFieldErrors, setProfileFieldErrors] = useState<Record<string, string>>({});
   const [profileOpen, setProfileOpen] = useState(false);
+  const [patientView, setPatientView] = useState<"booking" | "appointments">("booking");
   // This effect is the private-state boundary when authentication changes.
   useLayoutEffect(() => {
     bindAuth(auth);
@@ -138,6 +139,7 @@ export function App() {
     sessionActive.current = auth.status === "authenticated";
     const userChanged = previousUser.current !== auth.userId;
     if (auth.status !== "authenticated" || userChanged) {
+      setPatientView("booking");
       privateGeneration.current += 1;
       setAppointmentState({ status: "idle", items: [] });
       setProfile(undefined);
@@ -592,30 +594,69 @@ export function App() {
   return (
     <OperationalClinicProvider>
       <main className={`app${auth.status === "anonymous" ? " unauthenticated-landing" : ""}`}>
-        <h1>BookFlow</h1>
+        {auth.status === "authenticated" ? (
+          <header className="bookflow-header">
+            <div className="bookflow-brand">
+              <h1>BookFlow</h1>
+            </div>
+            <div className="header-actions">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!profileOpen) {
+                    if (!profile) setProfile(persistedProfile);
+                    setProfileOpen(true);
+                    setProfileFieldErrors({});
+                    setProfileError("");
+                    setProfileMessage("");
+                  }
+                }}
+              >
+                Mi perfil
+              </button>
+              <button type="button" onClick={() => void auth.logout()}>
+                Cerrar sesión
+              </button>
+            </div>
+            <nav className="patient-header-nav" aria-label="Navegación del paciente">
+              <button
+                type="button"
+                className={patientView === "booking" ? "active" : undefined}
+                aria-current={patientView === "booking" ? "page" : undefined}
+                onClick={() => {
+                  setProfileOpen(false);
+                  setPatientView("booking");
+                }}
+              >
+                Buscar turnos
+              </button>
+              <button
+                type="button"
+                className={patientView === "appointments" ? "active" : undefined}
+                aria-current={patientView === "appointments" ? "page" : undefined}
+                onClick={() => {
+                  setProfileOpen(false);
+                  setPatientView("appointments");
+                }}
+              >
+                Mis turnos
+              </button>
+            </nav>
+          </header>
+        ) : (
+          <h1>BookFlow</h1>
+        )}
         {auth.status === "authenticated" && (
           <PlatformAdministration
             ready={platformReady}
             onPublicationChanged={refreshPublicCatalog}
           />
         )}
-        {auth.status === "authenticated" && (
+        {auth.status === "authenticated" && profileOpen && (
           <section className="app-section profile-section">
-            <h3>Mi perfil</h3>
+            <h3 className="sr-only">Mi perfil</h3>
             {auth.status === "authenticated" && (
               <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProfile(persistedProfile);
-                    setProfileOpen(true);
-                    setProfileFieldErrors({});
-                    setProfileError("");
-                    setProfileMessage("");
-                  }}
-                >
-                  {persistedProfile ? "Editar perfil" : "Abrir perfil"}
-                </button>
                 {profileOpen &&
                   (profileLoading ? (
                     <p role="status">Cargando perfil…</p>
@@ -688,98 +729,105 @@ export function App() {
             )}
           </section>
         )}
-        <section className="app-section auth-section">
-          {auth.status === "initializing" && <p>Iniciando sesión…</p>}
-          {auth.status === "provisioning" && <p>Preparando tu cuenta…</p>}
-          {auth.status === "error" && (
-            <>
-              <p role="alert">{auth.error}</p>
-              <button onClick={() => void auth.retryProvision()}>
-                Reintentar aprovisionamiento
-              </button>
-            </>
-          )}
-          {auth.status === "anonymous" ? (
-            <>
-              <button onClick={() => void auth.login()}>Ingresar</button>
-              <button onClick={() => void auth.register()}>Registrar paciente</button>
-            </>
-          ) : (
-            <button onClick={() => void auth.logout()}>Cerrar sesión</button>
-          )}
-        </section>
+        {auth.status !== "authenticated" && (
+          <section className="app-section auth-section">
+            {auth.status === "initializing" && <p>Iniciando sesión…</p>}
+            {auth.status === "provisioning" && <p>Preparando tu cuenta…</p>}
+            {auth.status === "error" && (
+              <>
+                <p role="alert">{auth.error}</p>
+                <button onClick={() => void auth.retryProvision()}>
+                  Reintentar aprovisionamiento
+                </button>
+              </>
+            )}
+            {auth.status === "anonymous" ? (
+              <>
+                <button onClick={() => void auth.login()}>Ingresar</button>
+                <button onClick={() => void auth.register()}>Registrar paciente</button>
+              </>
+            ) : (
+              <button onClick={() => void auth.logout()}>Cerrar sesión</button>
+            )}
+          </section>
+        )}
         {auth.status === "authenticated" && (
           <>
             <OperationalWorkspace onCatalogChanged={refreshPublicCatalog} />
-            <section className="app-section catalog-section">
-              <h2>Clínicas publicadas</h2>
-              {loading ? (
-                <p role="status">Cargando clínicas…</p>
-              ) : error && clinics.length === 0 ? (
-                <p role="alert">No se pudieron cargar las clínicas: {error}</p>
-              ) : clinics.length === 0 ? (
-                <p role="status">No hay clínicas publicadas.</p>
-              ) : (
-                <>
-                  <p className="catalog-count" role="status">
-                    {clinics.length}{" "}
-                    {clinics.length === 1 ? "clínica cargada" : "clínicas cargadas"}
-                  </p>
-                  <div className="clinic-card-list" aria-label="Resultados de clínicas publicadas">
-                    {clinics.map((item) => {
-                      const selected = item.slug === slug;
-                      return (
-                        <article
-                          className={`clinic-card${selected ? " selected" : ""}`}
-                          key={item.id}
-                        >
-                          <div className="clinic-card-content">
-                            <h3>{item.name}</h3>
-                            {(item.province || item.locality) && (
-                              <p className="clinic-card-location">
-                                {[item.locality, item.province].filter(Boolean).join(", ")}
-                              </p>
-                            )}
-                            {item.short_description && <p>{item.short_description}</p>}
-                          </div>
-                          <button
-                            type="button"
-                            className={selected ? "primary-button" : ""}
-                            aria-label={`${
-                              selected ? "Clínica seleccionada" : "Seleccionar clínica"
-                            }: ${item.name}`}
-                            aria-pressed={selected}
-                            disabled={reservationPending}
-                            onClick={() => void chooseClinic(item.slug)}
+            {patientView === "booking" && (
+              <section className="app-section catalog-section">
+                <h2>Clínicas publicadas</h2>
+                {loading ? (
+                  <p role="status">Cargando clínicas…</p>
+                ) : error && clinics.length === 0 ? (
+                  <p role="alert">No se pudieron cargar las clínicas: {error}</p>
+                ) : clinics.length === 0 ? (
+                  <p role="status">No hay clínicas publicadas.</p>
+                ) : (
+                  <>
+                    <p className="catalog-count" role="status">
+                      {clinics.length}{" "}
+                      {clinics.length === 1 ? "clínica cargada" : "clínicas cargadas"}
+                    </p>
+                    <div
+                      className="clinic-card-list"
+                      aria-label="Resultados de clínicas publicadas"
+                    >
+                      {clinics.map((item) => {
+                        const selected = item.slug === slug;
+                        return (
+                          <article
+                            className={`clinic-card${selected ? " selected" : ""}`}
+                            key={item.id}
                           >
-                            {selected ? "Clínica seleccionada" : "Seleccionar clínica"}
-                          </button>
-                        </article>
-                      );
-                    })}
-                  </div>
-                </>
-              )}
-              {paginationError && <p role="alert">{paginationError}</p>}
-              {paginationStopped ? (
-                <p role="status">La paginación se detuvo por integridad del cursor.</p>
-              ) : nextCursor ? (
-                <button
-                  type="button"
-                  onClick={loadMoreClinics}
-                  disabled={paginationLoading || reservationPending || paginationStopped}
-                >
-                  {paginationLoading
-                    ? "Cargando más…"
-                    : paginationError
-                      ? "Reintentar carga"
-                      : "Cargar más"}
-                </button>
-              ) : (
-                !loading && <p role="status">No hay más clínicas para cargar.</p>
-              )}
-            </section>
-            {clinic && (
+                            <div className="clinic-card-content">
+                              <h3>{item.name}</h3>
+                              {(item.province || item.locality) && (
+                                <p className="clinic-card-location">
+                                  {[item.locality, item.province].filter(Boolean).join(", ")}
+                                </p>
+                              )}
+                              {item.short_description && <p>{item.short_description}</p>}
+                            </div>
+                            <button
+                              type="button"
+                              className={selected ? "primary-button" : ""}
+                              aria-label={`${
+                                selected ? "Clínica seleccionada" : "Seleccionar clínica"
+                              }: ${item.name}`}
+                              aria-pressed={selected}
+                              disabled={reservationPending}
+                              onClick={() => void chooseClinic(item.slug)}
+                            >
+                              {selected ? "Clínica seleccionada" : "Seleccionar clínica"}
+                            </button>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+                {paginationError && <p role="alert">{paginationError}</p>}
+                {paginationStopped ? (
+                  <p role="status">La paginación se detuvo por integridad del cursor.</p>
+                ) : nextCursor ? (
+                  <button
+                    type="button"
+                    onClick={loadMoreClinics}
+                    disabled={paginationLoading || reservationPending || paginationStopped}
+                  >
+                    {paginationLoading
+                      ? "Cargando más…"
+                      : paginationError
+                        ? "Reintentar carga"
+                        : "Cargar más"}
+                  </button>
+                ) : (
+                  !loading && <p role="status">No hay más clínicas para cargar.</p>
+                )}
+              </section>
+            )}
+            {patientView === "booking" && clinic && (
               <section className="app-section clinic-section">
                 <h2>{clinic.summary.name}</h2>
                 {clinic.profile && (
@@ -890,98 +938,106 @@ export function App() {
                 )}
               </section>
             )}
-            <section className="app-section directory-filters-section">
-              <h2>Buscar clínicas</h2>
-              <form onSubmit={submitDirectorySearch}>
-                <label htmlFor="directory-name">Nombre</label>
-                <input
-                  id="directory-name"
-                  value={draftFilters.name}
-                  onChange={(event) =>
-                    setDraftFilters((current) => ({ ...current, name: event.target.value }))
-                  }
-                />
-                <label htmlFor="directory-province">Provincia</label>
-                <select
-                  id="directory-province"
-                  value={draftFilters.province}
-                  onChange={(event) =>
-                    setDraftFilters((current) => ({
-                      ...current,
-                      province: event.target.value,
-                      locality: "",
-                    }))
-                  }
-                  disabled={geographicLoading}
-                >
-                  <option value="">Todas las provincias</option>
-                  {geographicCatalog?.provinces.map((province) => (
-                    <option key={province.id} value={province.id}>
-                      {province.name}
-                    </option>
-                  ))}
-                </select>
-                <label htmlFor="directory-locality">Localidad</label>
-                <select
-                  id="directory-locality"
-                  value={draftFilters.locality}
-                  onChange={(event) =>
-                    setDraftFilters((current) => ({ ...current, locality: event.target.value }))
-                  }
-                  disabled={!draftFilters.province || geographicLoading}
-                >
-                  <option value="">Todas las localidades</option>
-                  {geographicCatalog?.localities
-                    .filter((locality) => locality.province_id === draftFilters.province)
-                    .map((locality) => (
-                      <option key={locality.id} value={locality.id}>
-                        {locality.name}
+            {patientView === "booking" && (
+              <section className="app-section directory-filters-section">
+                <h2>Buscar clínicas</h2>
+                <form onSubmit={submitDirectorySearch}>
+                  <label htmlFor="directory-name">Nombre</label>
+                  <input
+                    id="directory-name"
+                    value={draftFilters.name}
+                    onChange={(event) =>
+                      setDraftFilters((current) => ({ ...current, name: event.target.value }))
+                    }
+                  />
+                  <label htmlFor="directory-province">Provincia</label>
+                  <select
+                    id="directory-province"
+                    value={draftFilters.province}
+                    onChange={(event) =>
+                      setDraftFilters((current) => ({
+                        ...current,
+                        province: event.target.value,
+                        locality: "",
+                      }))
+                    }
+                    disabled={geographicLoading}
+                  >
+                    <option value="">Todas las provincias</option>
+                    {geographicCatalog?.provinces.map((province) => (
+                      <option key={province.id} value={province.id}>
+                        {province.name}
                       </option>
                     ))}
-                </select>
-                {geographicLoading && <p role="status">Cargando ubicaciones…</p>}
-                {geographicError && (
-                  <p role="alert">No se pudieron cargar las ubicaciones: {geographicError}</p>
-                )}
-                <button type="submit" disabled={reservationPending}>
-                  Buscar
-                </button>
-                <button type="button" onClick={clearDirectorySearch} disabled={reservationPending}>
-                  Limpiar
-                </button>
-              </form>
-            </section>
-            <section className="app-section appointments-section">
-              <h2>Mis turnos</h2>
-              <button onClick={refreshAppointments} disabled={auth.status !== "authenticated"}>
-                Actualizar turnos
-              </button>
-              {auth.status !== "authenticated" ? (
-                <p>Iniciá sesión para consultar tus turnos.</p>
-              ) : appointmentState.status === "loading" ? (
-                <p role="status">Cargando turnos…</p>
-              ) : appointmentState.status === "error" ? (
-                <>
-                  <p role="alert">{appointmentState.error}</p>
-                  <button type="button" onClick={() => void refreshAppointments()}>
-                    Reintentar turnos
+                  </select>
+                  <label htmlFor="directory-locality">Localidad</label>
+                  <select
+                    id="directory-locality"
+                    value={draftFilters.locality}
+                    onChange={(event) =>
+                      setDraftFilters((current) => ({ ...current, locality: event.target.value }))
+                    }
+                    disabled={!draftFilters.province || geographicLoading}
+                  >
+                    <option value="">Todas las localidades</option>
+                    {geographicCatalog?.localities
+                      .filter((locality) => locality.province_id === draftFilters.province)
+                      .map((locality) => (
+                        <option key={locality.id} value={locality.id}>
+                          {locality.name}
+                        </option>
+                      ))}
+                  </select>
+                  {geographicLoading && <p role="status">Cargando ubicaciones…</p>}
+                  {geographicError && (
+                    <p role="alert">No se pudieron cargar las ubicaciones: {geographicError}</p>
+                  )}
+                  <button type="submit" disabled={reservationPending}>
+                    Buscar
                   </button>
-                </>
-              ) : appointmentState.status === "idle" ? (
-                <p role="status">Preparando la consulta de turnos…</p>
-              ) : appointmentState.items.length === 0 ? (
-                <p>No hay turnos para mostrar.</p>
-              ) : (
-                <ul>
-                  {appointmentState.items.map((item) => (
-                    <li key={item.id}>
-                      {formatDateTime(item.starts_at, browserTimeZone())} —{" "}
-                      {translateStatus(item.status)} (Zona local: {browserTimeZone()})
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
+                  <button
+                    type="button"
+                    onClick={clearDirectorySearch}
+                    disabled={reservationPending}
+                  >
+                    Limpiar
+                  </button>
+                </form>
+              </section>
+            )}
+            {patientView === "appointments" && (
+              <section className="app-section appointments-section">
+                <h2>Mis turnos</h2>
+                <button onClick={refreshAppointments} disabled={auth.status !== "authenticated"}>
+                  Actualizar turnos
+                </button>
+                {auth.status !== "authenticated" ? (
+                  <p>Iniciá sesión para consultar tus turnos.</p>
+                ) : appointmentState.status === "loading" ? (
+                  <p role="status">Cargando turnos…</p>
+                ) : appointmentState.status === "error" ? (
+                  <>
+                    <p role="alert">{appointmentState.error}</p>
+                    <button type="button" onClick={() => void refreshAppointments()}>
+                      Reintentar turnos
+                    </button>
+                  </>
+                ) : appointmentState.status === "idle" ? (
+                  <p role="status">Preparando la consulta de turnos…</p>
+                ) : appointmentState.items.length === 0 ? (
+                  <p>No hay turnos para mostrar.</p>
+                ) : (
+                  <ul>
+                    {appointmentState.items.map((item) => (
+                      <li key={item.id}>
+                        {formatDateTime(item.starts_at, browserTimeZone())} —{" "}
+                        {translateStatus(item.status)} (Zona local: {browserTimeZone()})
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
             {message && <p role="status">{message}</p>}
             {error && <p role="alert">{error}</p>}
             {selectedSlot && clinic && selectedProfessional && selectedService && (

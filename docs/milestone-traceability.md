@@ -18,6 +18,45 @@ This is the central evidence record for the current delivery branch. It is based
 | M6 | Professionals, services, associations, schedules, linkage, frontend workspace | `professional*.rs`, `service_persistence.rs`, `schedule*.rs`, `professional_account*.rs`, `frontend/src/operational/` | `0011_professional_service_audit.sql`–`0013_professional_account_linkage.sql` | Operational routes in `http.rs` | professional/service/schedule/association/account/concurrency tests; M6 UAT has pending/manual limits | SOURCE_VERIFIED / TEST_EXISTS / PARTIALLY_VERIFIED; CI_EXECUTION_VERIFIED: UNVERIFIED |
 | M7 | Geographic directory and controlled preparation/admission | `georef_*`, `geographic*.rs`, `public_directory.rs`, `backend/src/bin/bookflow-georef*.rs`, `frontend/scripts/prepare-georef.mjs` | `0014_geographic_directory.sql`–`0016_clinic_directory_profile_audit_constraints.sql` | Public directory and clinic profile routes | Geographic migration, acquisition, validation, admission, lifecycle, transaction, storage, authorization, and HTTP tests | SOURCE_VERIFIED / MIGRATION_VERIFIED / TEST_EXISTS; CI_EXECUTION_VERIFIED: UNVERIFIED |
 | M9.1 | Simplified unauthenticated landing and authentication-dependent workspace initialization | `frontend/src/app/App.tsx`, `frontend/src/styles.css`; frontend regression tests | N/A | Existing frontend API consumption; no contract change | 150 frontend tests across 15 files; local format, lint, build and diff checks; Quality run 36 / ID `51649314627`; human acceptance controls | SOURCE_VERIFIED / TEST_EXECUTED / TEST_PASSED / CI_EXECUTION_VERIFIED / UAT_VERIFIED for 14 specific controls |
+| M9.2 | Shared authenticated layout, patient navigation, and capability-aware operational visibility | `frontend/src/app/App.tsx`, `frontend/src/operational/OperationalWorkspace.tsx`, `frontend/src/styles.css`; `frontend/src/test/appointments.test.ts` | N/A | Existing frontend API consumption; no contract change | 152 frontend tests across 15 files; local format, lint, test, build and diff checks; human functional acceptance, UAT-C1, and approved documentation review | SOURCE_VERIFIED / TEST_EXECUTED / TEST_PASSED / UAT_VERIFIED; publication authorized; no CI_EXECUTION_VERIFIED |
+
+### M9.2 implementation and acceptance record
+
+M9.2 was implemented in the cumulative working-tree files listed in the milestone row. The implementation provides a shared authenticated BookFlow header with profile and logout controls, semantic in-memory patient navigation, booking and appointment view separation, capability-aware operational visibility based on existing trusted membership derivation, preserved platform administration, session-boundary navigation reset, responsive wrapping and visible keyboard focus styling, preservation of the M9.1 anonymous landing, and preservation of unsaved profile edits during navigation. It preserves existing booking, appointment, reservation, operational, authorization, and API behavior. The record does not claim complete profile/booking/appointments mutual exclusion: M9.2-UAT-O03 defers complete profile presentation separation and active navigation styling to M9.6.
+
+RF01–RF08 are represented respectively by the shared header; header profile access; existing logout behavior; patient navigation; trusted capability-aware operational visibility; preserved administration; responsive wrapping/focus styling; and unchanged anonymous landing. D01–D05 are implemented through in-memory buttons and state preservation, existing profile form ownership, existing capability derivation, flexible layout, and unchanged reservation/session guards.
+
+AC01–AC10 are supported by source inspection, named frontend tests, local execution, and human acceptance as recorded below. These evidence classes do not establish exhaustive browser, viewport, accessibility, request-count, or concurrency coverage.
+
+### M9.2 correction history
+
+The implementation sequence was: initial M9.2 implementation; M9.2-C1 targeted corrections; M9.2-C2 remaining corrections; M9.2-C3 test coverage closure; and M9.2-UAT-C1 profile navigation correction. C1 resolved duplicate logout, navigation session reset, and unreachable operational messaging; view separation and profile presentation were only partially corrected. C2 completed directory filter gating and conditional profile container rendering, and partially repaired the stale appointment regression test. C3 corrected the stale formatted-date assertion and response ordering, and added focused navigation/logout coverage. Human acceptance identified UAT-F01, where the profile remained open when selecting booking or appointments; UAT-C1 corrected profile closure during navigation and added focused unsaved-draft and request-count coverage. F05 was closed with non-blocking evidence limitations, not exhaustive automated coverage. Findings F01–F05 and O01 are resolved; the remaining observations are recorded below.
+
+### M9.2 local evidence and exact test mappings
+
+Reported local execution: `npm run quality:format` exit 0; `npm run quality:lint` exit 0; `npm run quality:test` exit 0 with 152 tests across 15 files; `npm run build` exit 0; and `git diff --check` exit 0. Georef negative-test diagnostics were expected and did not fail the suite. This is local `TEST_EXECUTED` / `TEST_PASSED` evidence, not CI evidence; no `CI_EXECUTION_VERIFIED` claim is made before observing the new checkpoint workflow.
+
+Relevant exact tests include:
+
+- `logout and identity switching invalidate pending appointment responses`: opens appointments explicitly, resolves current identity data first, asserts its formatted date, resolves obsolete data, and asserts the current date remains while the obsolete formatted date is absent.
+- `patient navigation keeps booking and appointments content mutually exclusive`: asserts directory filters are present only in booking, appointments are present only in appointments, and exactly one logout control exists.
+- `patient navigation closes profile and preserves unsaved edits without requests`: asserts the closed profile container is absent, header activation opens it, navigation closes it, request count does not change from navigation alone, and the draft remains after reopening.
+- Existing profile tests cover profile loading, empty 404 handling, save, cancel, and validation; existing appointment, operational capability, platform, reservation, and authentication tests remain part of the 152-test result.
+
+The mapping is intentionally partial: dedicated automated evidence for full filter/pagination/selection/availability preservation and exhaustive navigation request counts remains incomplete. Test names and aggregate counts are not treated as proof of every acceptance control.
+
+### M9.2 human acceptance and residual observations
+
+Human functional acceptance was recorded on 2026-12-24. The user confirmed correct booking/appointments navigation and satisfactory remaining functionality, with a non-blocking profile navigation styling observation. This is aggregate `UAT_VERIFIED`, not a claim that every individual control, viewport, request count, or accessibility property was manually verified. Browser screenshot observations, automated UAT-C1 regression assertions, and aggregate human functional acceptance are distinct evidence types. UAT-C1 automated assertions cover profile closure during navigation, unsaved-draft preservation, and a specific request-count transition; they do not establish comprehensive manual verification or exhaustive navigation coverage.
+
+Residual observations:
+
+- **M9.2-O05 — PARTIALLY_VERIFIED:** dedicated automated evidence for booking-state preservation across navigation is partial.
+- **M9.2-O06 — PARTIALLY_VERIFIED:** request-count coverage is partial; UAT-C1 covers a specific profile navigation transition, not exhaustive navigation paths.
+- **M9.2-O07 — PARTIALLY_VERIFIED:** some profile and operational capability behaviors have generic automated traceability rather than dedicated criterion-level assertions.
+- **M9.2-UAT-O01 — UAT_VERIFIED / PARTIALLY_VERIFIED:** `GET /api/v1/me/profile` may return 404 when no profile exists; the frontend handles it as an empty editable profile. Human browser evidence later observed HTTP 200 for an existing profile.
+- **M9.2-UAT-O02 — UAT_VERIFIED / SOURCE_VERIFIED:** `GET /api/v1/admin/me` returning 403 for identities without global administrative authority is expected authorization discovery behavior. No API or authorization changes were made.
+- **M9.2-UAT-O03 — PLANNED:** browser screenshot observation recorded that opening “Mi perfil” can leave the previously selected patient navigation button active and its content visible beneath the profile. Complete profile presentation separation and active navigation styling are deferred to M9.6; unsaved draft preservation is retained.
 
 ### M9.1 human acceptance record
 

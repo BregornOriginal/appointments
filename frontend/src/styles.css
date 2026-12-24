@@ -39,6 +39,59 @@ body {
   color: #123b68;
   font-size: clamp(2rem, 4vw, 3rem);
 }
+.bookflow-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 1rem;
+  padding: 0.85rem 1rem;
+  background: #fff;
+  border: 1px solid #dce3eb;
+  border-radius: 0.8rem;
+}
+.bookflow-brand {
+  margin-right: auto;
+}
+.bookflow-brand h1 {
+  margin: 0;
+  color: #183b56;
+  font-size: clamp(1.6rem, 4vw, 2.2rem);
+}
+.patient-header-nav,
+.header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.patient-header-nav button.active {
+  color: #fff;
+  background: #17669c;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+@media (max-width: 42rem) {
+  .bookflow-brand {
+    width: 100%;
+  }
+  .patient-header-nav,
+  .header-actions {
+    width: 100%;
+  }
+  .patient-header-nav button,
+  .header-actions button {
+    flex: 1;
+  }
+}
 .operational-workspace {
   margin: 1rem 0;
   padding: 1.25rem;

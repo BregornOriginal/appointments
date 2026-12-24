@@ -53,4 +53,6 @@ Human approval has been granted for the M9.2 SPEC and these decisions:
 - **D04 — Responsive header:** Wrap and reflow header controls; no hamburger menu is required in M9.2.
 - **D05 — Reservation state:** Preserve pending reservation state, duplicate-submission guards, and modal confirmation during navigation.
 
-M9.2 implementation has not started and remains pending completion and review of this documentation increment.
+M9.2 implementation and human functional acceptance are complete for the cumulative candidate. The implemented behavior is the shared authenticated header, profile/logout access, in-memory patient navigation, capability-aware operational visibility, responsive wrapping/focus styling, and preserved existing workflows. Evidence is local source/test/build verification and recorded human acceptance; it is not CI evidence and does not claim exhaustive accessibility or browser-matrix verification.
+
+M9.2-UAT-O03 records a deferred refinement: opening “Mi perfil” may leave the previously selected patient navigation button active and its content visible beneath the profile. Complete profile presentation separation and active navigation styling are deferred to M9.6. Unsaved profile draft preservation during navigation remains implemented and must be preserved in that future increment.

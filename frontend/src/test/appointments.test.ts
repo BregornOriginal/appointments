@@ -27,6 +27,14 @@ import { createRoot } from "react-dom/client";
 import { act, createElement } from "react";
 import { App, browserTimeZone, formatDateTime, formatTime, timeZoneLabel } from "../app/App";
 
+async function openAppointments(container: HTMLElement) {
+  await act(async () =>
+    [...container.querySelectorAll("button")]
+      .find((button) => button.textContent?.includes("Mis turnos"))
+      ?.click(),
+  );
+}
+
 beforeEach(() => {
   authState.status = "anonymous";
   authState.userId = undefined;
@@ -178,6 +186,7 @@ test("authenticated readiness loads appointments without a timer and exposes the
   const root = createRoot(container);
   await act(async () => root.render(createElement(App)));
   await act(async () => undefined);
+  await openAppointments(container);
   expect(container.textContent).toContain("No hay turnos para mostrar.");
   expect(
     vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes("/appointments")),
@@ -212,6 +221,7 @@ test("a stale appointment failure cannot overwrite a newer success, and retry re
   const root = createRoot(container);
   await act(async () => root.render(createElement(App)));
   await act(async () => undefined);
+  await openAppointments(container);
   await act(async () =>
     [...container.querySelectorAll("button")]
       .find((button) => button.textContent?.includes("Actualizar turnos"))
@@ -236,6 +246,7 @@ test("token-readiness rejection is safe and does not show a successful empty sta
   const root = createRoot(container);
   await act(async () => root.render(createElement(App)));
   await act(async () => undefined);
+  await openAppointments(container);
   expect(container.textContent).toContain("No se pudo preparar la sesión");
   expect(container.textContent).not.toContain("No hay turnos para mostrar.");
   root.unmount();
@@ -248,12 +259,15 @@ test("logout and identity switching invalidate pending appointment responses", a
   authState.getToken.mockResolvedValue("ready-token");
   vi.mocked(accessToken).mockResolvedValue("access-token");
   let resolveOld!: (response: Response) => void;
+  let resolveNew!: (response: Response) => void;
   globalThis.fetch = vi.fn((input) => {
     const url = String(input);
-    if (url.includes("/appointments"))
+    if (url.includes("/appointments")) {
       return new Promise<Response>((resolve) => {
-        resolveOld = resolve;
+        if (authState.userId === "patient-1") resolveOld = resolve;
+        else resolveNew = resolve;
       });
+    }
     if (url.includes("/profile"))
       return Promise.resolve({ ok: false, status: 404, json: async () => ({}) } as Response);
     return Promise.resolve({ ok: true, json: async () => ({ data: [] }) } as Response);
@@ -264,18 +278,63 @@ test("logout and identity switching invalidate pending appointment responses", a
   await act(async () => root.render(createElement(App)));
   authState.userId = "patient-2";
   await act(async () => root.render(createElement(App)));
+  await openAppointments(container);
+  await act(async () =>
+    resolveNew({
+      ok: true,
+      json: async () => ({
+        data: [{ id: "current", status: "confirmed", starts_at: "2027-01-08T14:00:00Z" }],
+      }),
+    } as Response),
+  );
+  expect(container.textContent).toContain(
+    formatDateTime("2027-01-08T14:00:00Z", browserTimeZone()),
+  );
   await act(async () =>
     resolveOld({
       ok: true,
       json: async () => ({
-        data: [{ id: "stale", status: "confirmed", starts_at: "2027-01-07T14:00:00Z" }],
+        data: [{ id: "obsolete", status: "confirmed", starts_at: "2027-01-07T14:00:00Z" }],
       }),
     } as Response),
   );
-  expect(container.textContent).not.toContain("stale");
+  expect(container.textContent).toContain(
+    formatDateTime("2027-01-08T14:00:00Z", browserTimeZone()),
+  );
+  expect(container.textContent).not.toContain(
+    formatDateTime("2027-01-07T14:00:00Z", browserTimeZone()),
+  );
   authState.status = "anonymous";
   await act(async () => root.render(createElement(App)));
   expect(container.textContent).toBe("BookFlowIngresarRegistrar paciente");
+  root.unmount();
+  container.remove();
+});
+
+test("patient navigation keeps booking and appointments content mutually exclusive", async () => {
+  authState.status = "authenticated";
+  authState.userId = "patient-1";
+  authState.getToken.mockResolvedValue("ready-token");
+  vi.mocked(accessToken).mockResolvedValue("access-token");
+  globalThis.fetch = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ data: [] }),
+  } as Response);
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => root.render(createElement(App)));
+  expect(container.querySelector(".directory-filters-section")).not.toBeNull();
+  expect(container.querySelector(".appointments-section")).toBeNull();
+  expect(container.querySelectorAll("button").length).toBeGreaterThan(0);
+  await openAppointments(container);
+  expect(container.querySelector(".directory-filters-section")).toBeNull();
+  expect(container.querySelector(".appointments-section")).not.toBeNull();
+  expect(
+    [...container.querySelectorAll("button")].filter((button) =>
+      button.textContent?.includes("Cerrar sesión"),
+    ),
+  ).toHaveLength(1);
   root.unmount();
   container.remove();
 });
@@ -657,6 +716,56 @@ test("Mi perfil turns a 404 into an empty editable form", async () => {
   );
   expect(container.querySelector("form")).not.toBeNull();
   expect((container.querySelector('input[type="text"]') as HTMLInputElement).value).toBe("");
+  root.unmount();
+  container.remove();
+});
+
+test("patient navigation closes profile and preserves unsaved edits without requests", async () => {
+  authState.status = "authenticated";
+  authState.userId = "patient-1";
+  authState.getToken.mockResolvedValue("token");
+  vi.mocked(accessToken).mockResolvedValue("access-token");
+  const fetchMock = vi.fn().mockResolvedValue({
+    ok: false,
+    status: 404,
+    json: async () => ({}),
+  } as Response);
+  globalThis.fetch = fetchMock;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => root.render(createElement(App)));
+  await act(async () =>
+    [...container.querySelectorAll("button")]
+      .find((button) => button.textContent?.includes("Mi perfil"))
+      ?.click(),
+  );
+  const firstName = container.querySelector("#profile-first_name") as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+      firstName,
+      "Editado",
+    );
+    firstName.dispatchEvent(new Event("input", { bubbles: true }));
+    firstName.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const requestCount = fetchMock.mock.calls.length;
+  await act(async () =>
+    [...container.querySelectorAll("button")]
+      .find((button) => button.textContent?.includes("Mis turnos"))
+      ?.click(),
+  );
+  expect(container.querySelector(".profile-section")).toBeNull();
+  expect(container.querySelector(".appointments-section")).not.toBeNull();
+  expect(fetchMock).toHaveBeenCalledTimes(requestCount);
+  await act(async () =>
+    [...container.querySelectorAll("button")]
+      .find((button) => button.textContent?.includes("Mi perfil"))
+      ?.click(),
+  );
+  expect((container.querySelector("#profile-first_name") as HTMLInputElement).value).toBe(
+    "Editado",
+  );
   root.unmount();
   container.remove();
 });

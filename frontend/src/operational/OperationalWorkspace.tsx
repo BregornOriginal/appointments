@@ -21,6 +21,7 @@ export function OperationalWorkspace({ onCatalogChanged }: { onCatalogChanged?: 
   const [view, setView] = useState("overview");
   useEffect(() => setView("overview"), [context.selectedClinicId, auth.userId]);
   if (auth.status !== "authenticated") return null;
+  if (!context.loading && !context.error && context.memberships.length === 0) return null;
   return (
     <section className="operational-workspace" aria-labelledby="operational-title">
       <header className="operational-header">
@@ -34,9 +35,6 @@ export function OperationalWorkspace({ onCatalogChanged }: { onCatalogChanged?: 
         </div>
       </header>
       {context.loading && <p role="status">Cargando clínicas operativas…</p>}
-      {!context.loading && context.memberships.length === 0 && !context.error && (
-        <p role="status">No tenés clínicas operativas asignadas.</p>
-      )}
       {context.error && <p role="alert">{context.error}</p>}
       {!context.loading && context.error && !context.clinic && (
         <>
