@@ -42,3 +42,15 @@ Shared visual identity and reusable layout across patient, global administrator,
 Use existing frontend, security, testing and review Skills. No new dependencies or general redesign without authorization. Each increment follows Hybrid SDD and requires independent review and human approval before publication.
 
 This document records design approval, not implementation or test evidence. Detailed role-specific navigation remains to be specified. Repository publication requires separate authorization.
+
+## M9.2 approved design decisions
+
+Human approval has been granted for the M9.2 SPEC and these decisions:
+
+- **D01 — In-memory navigation:** Use semantic buttons; no router or new URL contract. Preserve state between patient views.
+- **D02 — Shared profile form:** Control the existing profile form from the shared header. No profile field redesign before M9.6.
+- **D03 — Operational visibility:** Use actual verified capabilities and active memberships. Authorized users without a selected clinic retain clinic selection. Distinguish pending discovery, discovery errors, and confirmed absence of memberships. Preserve multi-role capabilities.
+- **D04 — Responsive header:** Wrap and reflow header controls; no hamburger menu is required in M9.2.
+- **D05 — Reservation state:** Preserve pending reservation state, duplicate-submission guards, and modal confirmation during navigation.
+
+M9.2 implementation has not started and remains pending completion and review of this documentation increment.

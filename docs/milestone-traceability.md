@@ -1,4 +1,4 @@
-# BookFlow milestone traceability: M1–M7
+# BookFlow milestone traceability
 
 This is the central evidence record for the current delivery branch. It is based on repository source, SQL migrations, named tests, and recorded documents. Original milestone specifications were removed from the working tree, so objectives marked reconstructed are not claims about exact historical wording.
 
@@ -17,6 +17,54 @@ This is the central evidence record for the current delivery branch. It is based
 | M5 | Global authority, clinic lifecycle, auditability | `global_authority*.rs`, `platform_administration.rs` | `0007_global_authority.sql`–`0010_service_operational_audit.sql` | `/api/v1/admin/*` | `global_authority_*`, `platform_administration.rs`, `http_platform_auth.rs` | SOURCE_VERIFIED / TEST_EXISTS; CI_EXECUTION_VERIFIED: UNVERIFIED |
 | M6 | Professionals, services, associations, schedules, linkage, frontend workspace | `professional*.rs`, `service_persistence.rs`, `schedule*.rs`, `professional_account*.rs`, `frontend/src/operational/` | `0011_professional_service_audit.sql`–`0013_professional_account_linkage.sql` | Operational routes in `http.rs` | professional/service/schedule/association/account/concurrency tests; M6 UAT has pending/manual limits | SOURCE_VERIFIED / TEST_EXISTS / PARTIALLY_VERIFIED; CI_EXECUTION_VERIFIED: UNVERIFIED |
 | M7 | Geographic directory and controlled preparation/admission | `georef_*`, `geographic*.rs`, `public_directory.rs`, `backend/src/bin/bookflow-georef*.rs`, `frontend/scripts/prepare-georef.mjs` | `0014_geographic_directory.sql`–`0016_clinic_directory_profile_audit_constraints.sql` | Public directory and clinic profile routes | Geographic migration, acquisition, validation, admission, lifecycle, transaction, storage, authorization, and HTTP tests | SOURCE_VERIFIED / MIGRATION_VERIFIED / TEST_EXISTS; CI_EXECUTION_VERIFIED: UNVERIFIED |
+| M9.1 | Simplified unauthenticated landing and authentication-dependent workspace initialization | `frontend/src/app/App.tsx`, `frontend/src/styles.css`; frontend regression tests | N/A | Existing frontend API consumption; no contract change | 150 frontend tests across 15 files; local format, lint, build and diff checks; Quality run 36 / ID `51649314627`; human acceptance controls | SOURCE_VERIFIED / TEST_EXECUTED / TEST_PASSED / CI_EXECUTION_VERIFIED / UAT_VERIFIED for 14 specific controls |
+
+### M9.1 human acceptance record
+
+Human acceptance was completed on 2026-12-24: 14/14 controls approved. `UAT_VERIFIED` applies only to these specific controls:
+
+1. Anonymous landing contains only the approved heading and actions.
+2. No authenticated workspace information is exposed in the anonymous UI.
+3. Patient login.
+4. Directory and geographic initialization.
+5. Clinic search and filter clearing.
+6. Clinic, professional and service selection.
+7. Availability and booking.
+8. Booking displayed in patient appointments.
+9. Logout returns to the simplified landing page.
+10. Reauthentication without residual session state.
+11. Global administrator access.
+12. Clinic owner access.
+13. Secretary access.
+14. Professional access.
+
+This is not comprehensive UAT.
+
+### M9.1 capability-level traceability
+
+| Capability | Implementation and symbols | Exact tests / assertions | Evidence limitation |
+|---|---|---|---|
+| Anonymous landing and authentication actions | `frontend/src/app/App.tsx` `App`; `frontend/src/styles.css` `.unauthenticated-landing` | `directory.test.tsx`: `renders only the simplified landing page while anonymous`, `keeps login and registration callbacks on the simplified landing page`; asserts exact heading, two labels, callbacks, and no requests | Component tests and UAT cover the approved behavior; no exhaustive browser/device matrix is claimed |
+| Authenticated directory/geographic initialization | `App` auth-dependent initialization effect, `startDirectorySearch`, `loadGeographicCatalog` | `directory.test.tsx`: `initializes the directory after authentication without remounting`; asserts clinic and geographic request URLs | Aggregate local/CI evidence does not provide per-request production telemetry |
+| Logout and reauthentication lifecycle | `App` session reset effect and authentication-gated workspace | `directory.test.tsx`: `clears the session directory and reinitializes after logout and reauthentication`; asserts anonymous landing and a subsequent clinic initialization | Direct identity-switch geographic behavior remains O02 |
+| Stale session/identity response protection | `catalogRequest`, `clinicRequest`, `availabilityRequest`, `sessionGeneration`, `sessionActive` guards in `App` | `directory.test.tsx`: `ignores obsolete directory and geographic callbacks across an identity switch`; `appointments.test.ts`: `discards a stale clinic response after a newer selection`, `logout and identity switching invalidate pending appointment responses` | These are targeted regressions, not exhaustive concurrency coverage |
+| Reservation lifecycle and duplicate-submission protection | `confirmReservation`, `reservationPendingRef`, `privateGeneration`, session-generation checks in `App` | `appointments.test.ts`: `does not retry a failed reservation automatically`, `selecting a slot opens confirmation without posting`, plus booking request contract assertions | O01 remains an unresolved static observation |
+| Preservation of authenticated workspaces | `PlatformAdministration`, `OperationalWorkspace`, patient profile and appointment sections in `App` | Existing appointment/profile and platform/operational frontend tests; M9.1 CI aggregate frontend job | Existing workspace behavior is preserved by scope; this matrix does not claim exhaustive role or concurrency coverage |
+
+O01 and O02 remain unresolved, non-blocking static observations. O01 concerns a potential stale reservation error after awaited availability refresh during a session or identity transition. O02 concerns potential geographic initialization inconsistency during a direct authenticated identity change without an `authStatus` transition. Neither was experimentally reproduced or resolved.
+
+### M9.1 CI evidence
+
+Independently verified CI evidence for M9.1 is:
+
+- Commit: `4f289e5ca1bb580934ed93725c4b9bb5a173e4ca`
+- Branch: `feat/bookflow-rust-foundation`
+- Workflow: `Quality`
+- Run: 36; Run ID: `51649314627`
+- URL: <https://github.com/BregornOriginal/appointments/actions/runs/51649314627>
+- Status: completed; conclusion: success
+
+Jobs, all completed/success: `frontend-quality` (`159651020567`), `backend-quality` (`159651020527`), `cargo-audit` (`159651020021`), `cargo-deny-advisories` (`159651020486`), `cargo-deny-sources` (`159651020533`), `cargo-deny-bans` (`159651020636`), and `cargo-deny-licenses` (`159651020648`). The frontend-quality job completed format, lint, build, tests, coverage, and security steps successfully. The locally reported 150/150 frontend tests across 15 files remain distinct from independently verified CI conclusions; no execution dates, coverage percentages, or individual CI test results are inferred.
 
 ## Capability-level audit
 
@@ -65,7 +113,7 @@ branch status.
 
 ## Contradictions and evidence limits
 
-The earlier architecture document described identity-provider selection as deferred; I2 corrected it for the implemented local/demo Keycloak integration. The initial API document described only a narrow subset; I3 added the registered route inventory while retaining partial DTO labels. README material contains historical M2 acceptance and quality exceptions, not current CI evidence. M6 records retain pending/manual acceptance limitations. No current production deployment or current full CI execution is recorded.
+The earlier architecture document described identity-provider selection as deferred; I2 corrected it for the implemented local/demo Keycloak integration. The initial API document described only a narrow subset; I3 added the registered route inventory while retaining partial DTO labels. README material contains historical M2 acceptance and quality exceptions, not current CI evidence. M6 records retain pending/manual acceptance limitations. No current production deployment is recorded. Historical milestone rows retain their prior CI limitations; M9.1 is the specifically recorded exception with independently verified Quality run evidence listed above.
 
 ## Exact high-priority test mappings
 
@@ -129,12 +177,7 @@ test, and workflow remain unchanged.
 
 ## GitHub Actions evidence
 
-`.github/workflows/quality.yml` defines the `Quality` workflow, but no
-independently accessible run URL, run ID, date, job log, or commit association
-was available for this audit. Current status is therefore
-`CI_EXECUTION_VERIFIED: UNVERIFIED`. A future record must include workflow, run
-URL/ID, commit SHA, branch, date, job, and relevant result. Do not infer
-individual capability passage from an aggregate backend job.
+The original M1–M7 audit lacked independently accessible CI run metadata. Its historical CI evidence classifications remain unchanged. M9.1 has independently verified CI evidence for commit 4f289e5ca1bb580934ed93725c4b9bb5a173e4ca, as recorded in the M9.1 CI evidence section. Do not infer individual capability passage from aggregate CI jobs or apply this evidence to later commits.
 
 ## Independent recovery
 
