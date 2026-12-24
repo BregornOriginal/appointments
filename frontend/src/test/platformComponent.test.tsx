@@ -47,16 +47,21 @@ function deferred<T>() {
 function rerender(root: ReturnType<typeof createRoot>) {
   act(() => root.render(createElement(PlatformAdministration, { ready: true })));
 }
+function clinicCreationForm(container: ParentNode) {
+  return container.querySelector("form.clinic-form") as HTMLFormElement;
+}
 function fillForm(container: HTMLElement) {
   const values = ["Old clinic", "old-clinic", "UTC"];
-  container.querySelectorAll("input").forEach((input, index) => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
-      input,
-      values[index],
-    );
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    input.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  clinicCreationForm(container)
+    .querySelectorAll("input")
+    .forEach((input, index) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+        input,
+        values[index],
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
 }
 const clinic = {
   clinic_id: "clinic-1",
@@ -124,7 +129,7 @@ test("clinic creation submits the exact DTO and displays draft", async () => {
         ) as HTMLButtonElement
       ).click(),
     );
-    const inputs = container.querySelectorAll("input");
+    const inputs = clinicCreationForm(container).querySelectorAll("input");
     for (const [index, value] of ["Nueva", "nueva", "UTC"].entries()) {
       const input = inputs[index] as HTMLInputElement;
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
@@ -132,7 +137,7 @@ test("clinic creation submits the exact DTO and displays draft", async () => {
       input.dispatchEvent(new Event("change", { bubbles: true }));
     }
     await act(async () =>
-      (container.querySelector("form") as HTMLFormElement).dispatchEvent(
+      clinicCreationForm(container).dispatchEvent(
         new Event("submit", { bubbles: true, cancelable: true }),
       ),
     );
@@ -214,22 +219,26 @@ test("rejected_clinic_creation_displays_validation_feedback_and_preserves_fields
       ).click(),
     );
     const values = ["Clínica inválida", "clinica-invalida", "Not/A-Timezone"];
-    administration.querySelectorAll("input").forEach((input, index) => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
-        input,
-        values[index],
-      );
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      input.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    clinicCreationForm(administration)
+      .querySelectorAll("input")
+      .forEach((input, index) => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          input,
+          values[index],
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
     await act(async () =>
-      (administration.querySelector("form") as HTMLFormElement).dispatchEvent(
+      clinicCreationForm(administration).dispatchEvent(
         new Event("submit", { bubbles: true, cancelable: true }),
       ),
     );
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("zona horaria IANA");
     expect(
-      Array.from(administration.querySelectorAll("input")).map((input) => input.value),
+      Array.from(clinicCreationForm(administration).querySelectorAll("input")).map(
+        (input) => input.value,
+      ),
     ).toEqual(values);
   } finally {
     root.unmount();
@@ -331,7 +340,7 @@ test("stale_creation_failure_cannot_revoke_new_session_authority", async () => {
       );
       fillForm(container);
       await act(async () =>
-        (container.querySelector("form") as HTMLFormElement).dispatchEvent(
+        clinicCreationForm(container).dispatchEvent(
           new Event("submit", { bubbles: true, cancelable: true }),
         ),
       );
@@ -362,7 +371,7 @@ test("stale_creation_failure_cannot_revoke_new_session_authority", async () => {
       expect(listing().textContent).toContain("North");
       expect(listing().textContent).not.toContain("Central");
       expect(container.textContent).not.toContain("No se pudo crear la clínica.");
-      expect(container.querySelector("form")).toBeNull();
+      expect(container.querySelector("form.clinic-form")).toBeNull();
       expect(api.createAdminClinic).toHaveBeenCalledTimes(1);
     } finally {
       root.unmount();
@@ -401,7 +410,7 @@ test("administrative_detail_forbidden_clears_authority_and_data", async () => {
     expect(container.querySelector('section[aria-label="Administración"]')).toBeNull();
     expect(container.textContent).not.toContain("Central");
     expect(container.querySelector("article")).toBeNull();
-    expect(container.querySelector("form")).toBeNull();
+    expect(container.querySelector("form.clinic-form")).toBeNull();
 
     pendingPage.resolve({
       items: [{ ...clinic, clinic_id: "clinic-2", name: "North" }],
