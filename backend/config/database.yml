@@ -1,0 +1,35 @@
+<%
+  active_env = ENV["RAILS_ENV"].to_s.strip
+  active_env = "development" if active_env.empty?
+
+  require_env = lambda do |*keys|
+    value = keys.lazy.map { |key| ENV[key].to_s.strip }.find { |val| !val.empty? }
+    if value.nil?
+      raise KeyError, "Missing required PostgreSQL environment variable: #{keys.join(' or ')}"
+    end
+
+    value
+  end
+%>
+default: &default
+  adapter: postgresql
+  encoding: unicode
+  pool: <%= ENV.fetch("RAILS_MAX_THREADS", 5) %>
+  variables:
+    timezone: "UTC"
+
+development:
+  <<: *default
+  url: <%= active_env == "development" ? require_env.call("DATABASE_URL") : ENV["DATABASE_URL"] %>
+
+test:
+  <<: *default
+  url: <%= active_env == "test" ? require_env.call("TEST_DATABASE_URL") : ENV["TEST_DATABASE_URL"] %>
+
+staging:
+  <<: *default
+  url: <%= active_env == "staging" ? require_env.call("STAGING_DATABASE_URL", "DATABASE_URL") : (ENV["STAGING_DATABASE_URL"] || ENV["DATABASE_URL"]) %>
+
+production:
+  <<: *default
+  url: <%= active_env == "production" ? require_env.call("DATABASE_URL") : ENV["DATABASE_URL"] %>
