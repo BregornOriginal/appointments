@@ -36,7 +36,19 @@ module BookflowApi
                           same_site: :lax,
                           secure: Rails.env.production? || Rails.env.staging?
 
-    config.autoload_paths << Rails.root.join('app/services')
-    config.autoload_paths << Rails.root.join('app/serializers')
+    # Isolate inactive legacy BookFlow files from Zeitwerk autoloading and
+    # staging/production eager_load until adapted in Phase 5.
+    # Ignore files/subdirectories (not app/* root dirs) to satisfy Zeitwerk.
+    config.before_initialize do
+      Rails.autoloaders.main.ignore(
+        Rails.root.join('app/models/appointment.rb'),
+        Rails.root.join('app/controllers/api/v1/appointments_controller.rb'),
+        Rails.root.join('app/controllers/api/v1/availability_controller.rb'),
+        Rails.root.join('app/serializers/appointment_serializer.rb'),
+        Rails.root.join('app/serializers/clinic_serializer.rb'),
+        Rails.root.join('app/services/appointments'),
+        Rails.root.join('app/services/auth')
+      )
+    end
   end
 end
