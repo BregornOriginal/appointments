@@ -38,6 +38,9 @@ async fn db() -> Db {
         .await
         .unwrap();
     sqlx::migrate!().run(&pool).await.unwrap();
+    sqlx::query("INSERT INTO georef_snapshots(snapshot_id,schema_version,admission_sequence,provinces_sha256,localities_sha256) VALUES('platform-test',1,1,repeat('a',64),repeat('b',64))").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO geographic_provinces(id,name,source,snapshot_id) VALUES('06','Test Province','test','platform-test')").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO geographic_localities(id,province_id,name,category,source,last_seen_snapshot_id) VALUES('06049050','06','Test Locality','localidad','test','platform-test')").execute(&pool).await.unwrap();
     Db { pool, admin, name }
 }
 
@@ -124,17 +127,48 @@ async fn platform_administration_authorizes_and_transacts_clinic_lifecycle_and_o
         Err(PlatformAdministrationError::Forbidden)
     ));
     let clinic = service
-        .create_clinic(admin, "Transactional Clinic", "transactional-clinic", "UTC")
+        .create_clinic(
+            admin,
+            "Transactional Clinic",
+            "transactional-clinic",
+            "UTC",
+            "06",
+            "06049050",
+        )
         .await
         .unwrap();
     assert_eq!(clinic.publication_status(), ClinicPublicationStatus::Draft);
+    let locality: String =
+        sqlx::query_scalar("SELECT locality_id FROM clinic_directory_profiles WHERE clinic_id=$1")
+            .bind(clinic.id().as_uuid())
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(locality, "06049050");
+    let profile_audits: i64 = sqlx::query_scalar("SELECT count(*) FROM clinic_operational_audit WHERE clinic_id=$1 AND operation='clinic_directory_profile_replace'")
+        .bind(clinic.id().as_uuid()).fetch_one(&db.pool).await.unwrap();
+    assert_eq!(profile_audits, 1);
+    let profile_state: serde_json::Value = sqlx::query_scalar("SELECT resulting_state FROM clinic_operational_audit WHERE clinic_id=$1 AND operation='clinic_directory_profile_replace'")
+        .bind(clinic.id().as_uuid()).fetch_one(&db.pool).await.unwrap();
+    assert_eq!(profile_state["locality_id"], "06049050");
+    assert_eq!(profile_state["province_id"], "06");
+    let creation_audits: i64 = sqlx::query_scalar("SELECT count(*) FROM global_authority_audit WHERE target_clinic_id=$1 AND operation_type='clinic_create'")
+        .bind(clinic.id().as_uuid()).fetch_one(&db.pool).await.unwrap();
+    assert_eq!(creation_audits, 1);
     assert!(matches!(
         service.publish_clinic(admin, clinic.id()).await,
         Err(PlatformAdministrationError::BusinessConflict(_))
     ));
     assert!(matches!(
         service
-            .create_clinic(admin, "Duplicate", "transactional-clinic", "UTC")
+            .create_clinic(
+                admin,
+                "Duplicate",
+                "transactional-clinic",
+                "UTC",
+                "06",
+                "06049050"
+            )
             .await,
         Err(PlatformAdministrationError::BusinessConflict(_))
     ));
@@ -218,6 +252,118 @@ async fn platform_administration_authorizes_and_transacts_clinic_lifecycle_and_o
 }
 
 #[tokio::test]
+async fn clinic_creation_rejects_invalid_geography_without_writes() {
+    let db = db().await;
+    let admin = user(&db.pool, 91, true).await;
+    let outsider = user(&db.pool, 92, true).await;
+    administrator(&db.pool, admin).await;
+    let service = PlatformAdministrationService::new(db.pool.clone());
+    for (province, locality) in [
+        ("", "06049050"),
+        ("06", ""),
+        ("99", "06049050"),
+        ("06", "missing"),
+    ] {
+        assert!(matches!(
+            service
+                .create_clinic(admin, "Invalid", "invalid-geo", "UTC", province, locality)
+                .await,
+            Err(PlatformAdministrationError::Validation(_))
+        ));
+    }
+    assert!(matches!(
+        service
+            .create_clinic(
+                outsider,
+                "Forbidden",
+                "forbidden-geo",
+                "UTC",
+                "06",
+                "06049050"
+            )
+            .await,
+        Err(PlatformAdministrationError::Forbidden)
+    ));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM clinics WHERE slug IN ('invalid-geo','forbidden-geo')"
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap(),
+        0
+    );
+    cleanup(db).await;
+}
+
+#[tokio::test]
+async fn publication_requires_available_assigned_locality() {
+    let db = db().await;
+    let admin = user(&db.pool, 93, true).await;
+    let owner = user(&db.pool, 94, true).await;
+    administrator(&db.pool, admin).await;
+    let service = PlatformAdministrationService::new(db.pool.clone());
+    let clinic = service
+        .create_clinic(
+            admin,
+            "Publish Geography",
+            "publish-geography",
+            "UTC",
+            "06",
+            "06049050",
+        )
+        .await
+        .unwrap();
+    service
+        .assign_owner(admin, clinic.id(), owner)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM clinic_directory_profiles WHERE clinic_id=$1")
+        .bind(clinic.id().as_uuid())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        service.publish_clinic(admin, clinic.id()).await,
+        Err(PlatformAdministrationError::BusinessConflict(_))
+    ));
+    sqlx::query(
+        "INSERT INTO clinic_directory_profiles(clinic_id,locality_id) VALUES($1,'06049050')",
+    )
+    .bind(clinic.id().as_uuid())
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO georef_snapshots(snapshot_id,schema_version,admission_sequence,provinces_sha256,localities_sha256) VALUES('platform-retirement',1,2,repeat('c',64),repeat('d',64))").execute(&db.pool).await.unwrap();
+    sqlx::query("UPDATE geographic_localities SET available=FALSE, retired_in_snapshot_id='platform-retirement' WHERE id='06049050'").execute(&db.pool).await.unwrap();
+    assert!(matches!(
+        service
+            .create_clinic(
+                admin,
+                "Retired",
+                "retired-geography",
+                "UTC",
+                "06",
+                "06049050"
+            )
+            .await,
+        Err(PlatformAdministrationError::Validation(_))
+    ));
+    assert!(matches!(
+        service.publish_clinic(admin, clinic.id()).await,
+        Err(PlatformAdministrationError::BusinessConflict(_))
+    ));
+    let status: String =
+        sqlx::query_scalar("SELECT publication_status::text FROM clinics WHERE id=$1")
+            .bind(clinic.id().as_uuid())
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "draft");
+    cleanup(db).await;
+}
+
+#[tokio::test]
 async fn platform_audit_failure_rolls_back_creation_and_membership_mutation() {
     let db = db().await;
     let admin = user(&db.pool, 10, true).await;
@@ -228,7 +374,14 @@ async fn platform_audit_failure_rolls_back_creation_and_membership_mutation() {
     sqlx::query("CREATE TRIGGER fail_platform_audit_trigger BEFORE INSERT ON global_authority_audit FOR EACH ROW EXECUTE FUNCTION fail_platform_audit();").execute(&db.pool).await.unwrap();
     assert!(matches!(
         service
-            .create_clinic(admin, "Rollback Clinic", "rollback-platform", "UTC")
+            .create_clinic(
+                admin,
+                "Rollback Clinic",
+                "rollback-platform",
+                "UTC",
+                "06",
+                "06049050"
+            )
             .await,
         Err(PlatformAdministrationError::Persistence(_))
     ));
@@ -239,6 +392,14 @@ async fn platform_audit_failure_rolls_back_creation_and_membership_mutation() {
             .unwrap(),
         0
     );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM clinic_directory_profiles")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM clinic_operational_audit WHERE operation='clinic_directory_profile_replace'").fetch_one(&db.pool).await.unwrap(), 0);
     sqlx::query("DROP TRIGGER fail_platform_audit_trigger ON global_authority_audit")
         .execute(&db.pool)
         .await
@@ -248,7 +409,14 @@ async fn platform_audit_failure_rolls_back_creation_and_membership_mutation() {
         .await
         .unwrap();
     let clinic = service
-        .create_clinic(admin, "Rollback Clinic", "rollback-platform", "UTC")
+        .create_clinic(
+            admin,
+            "Rollback Clinic",
+            "rollback-platform",
+            "UTC",
+            "06",
+            "06049050",
+        )
         .await
         .unwrap();
     sqlx::query("CREATE FUNCTION fail_platform_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION USING ERRCODE='23514', CONSTRAINT='platform_audit_failure'; END; $$;").execute(&db.pool).await.unwrap();
@@ -321,7 +489,14 @@ async fn platform_owner_lifecycle_preserves_canonical_roles_and_provenance() {
     administrator(&db.pool, admin).await;
     let service = PlatformAdministrationService::new(db.pool.clone());
     let clinic = service
-        .create_clinic(admin, "Roles Clinic", "roles-platform", "UTC")
+        .create_clinic(
+            admin,
+            "Roles Clinic",
+            "roles-platform",
+            "UTC",
+            "06",
+            "06049050",
+        )
         .await
         .unwrap();
     sqlx::query("INSERT INTO clinic_memberships(clinic_id,user_id,status) VALUES($1,$2,'active'),($1,$3,'active'),($1,$4,'inactive')")
@@ -400,7 +575,14 @@ async fn revoked_global_administrator_cannot_execute_waiting_platform_mutation()
         let service = service.clone();
         async move {
             service
-                .create_clinic(administrator_a, "Blocked", "blocked-revocation", "UTC")
+                .create_clinic(
+                    administrator_a,
+                    "Blocked",
+                    "blocked-revocation",
+                    "UTC",
+                    "06",
+                    "06049050",
+                )
                 .await
         }
     });
@@ -460,7 +642,14 @@ async fn concurrent_platform_owner_revocations_preserve_last_active_owner() {
     administrator(&db.pool, admin).await;
     let service = PlatformAdministrationService::new(db.pool.clone());
     let clinic = service
-        .create_clinic(admin, "Concurrent Owners", "concurrent-owners", "UTC")
+        .create_clinic(
+            admin,
+            "Concurrent Owners",
+            "concurrent-owners",
+            "UTC",
+            "06",
+            "06049050",
+        )
         .await
         .unwrap();
     let clinic_id = clinic.id();
@@ -571,6 +760,8 @@ async fn platform_owner_assignment_and_m4_membership_mutation_share_clinic_lock(
             "Shared Lock",
             "shared-clinic-lock",
             "UTC",
+            "06",
+            "06049050",
         )
         .await
         .unwrap();

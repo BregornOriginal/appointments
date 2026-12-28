@@ -463,8 +463,47 @@ async fn platform_http_clinic_lifecycle_preserves_publication_and_audit_semantic
     );
     let subject = actor.as_uuid().to_string();
     let create_slug = format!("http-clinic-b4-{}", Uuid::new_v4().simple());
-    let create_body =
-        format!(r#"{{"name":"HTTP Clinic","slug":"{create_slug}","timezone":"UTC"}}"#);
+    let geo_suffix = Uuid::new_v4().simple().to_string();
+    let province_id = format!("province-{geo_suffix}");
+    let locality_id = format!("locality-{geo_suffix}");
+    sqlx::query("INSERT INTO georef_snapshots(snapshot_id,schema_version,admission_sequence,provinces_sha256,localities_sha256) SELECT $1,1,COALESCE(MAX(admission_sequence),0)+1,$2,$2 FROM georef_snapshots")
+        .bind(&geo_suffix).bind(format!("{geo_suffix}{geo_suffix}")).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO geographic_provinces(id,name,source,snapshot_id) VALUES($1,'HTTP Province','test',$2)")
+        .bind(&province_id).bind(&geo_suffix).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO geographic_localities(id,province_id,name,category,source,last_seen_snapshot_id) VALUES($1,$2,'HTTP Locality','localidad','test',$3)")
+        .bind(&locality_id).bind(&province_id).bind(&geo_suffix).execute(&pool).await.unwrap();
+    let create_body = format!(
+        r#"{{"name":"HTTP Clinic {geo_suffix}","slug":"{create_slug}","timezone":"UTC","province_id":"{province_id}","locality_id":"{locality_id}"}}"#
+    );
+    for invalid in [
+        json!({"name":"Invalid","slug":format!("invalid-{geo_suffix}"),"timezone":"UTC","locality_id":locality_id}),
+        json!({"name":"Invalid","slug":format!("invalid-{geo_suffix}"),"timezone":"UTC","province_id":province_id,"locality_id":null}),
+        json!({"name":"Invalid","slug":format!("invalid-{geo_suffix}"),"timezone":"UTC","province_id":"malformed!","locality_id":locality_id}),
+        json!({"name":"Invalid","slug":format!("invalid-{geo_suffix}"),"timezone":"UTC","province_id":province_id,"locality_id":"unknown"}),
+        json!({"name":"Invalid","slug":format!("invalid-{geo_suffix}"),"timezone":"UTC","province_id":"wrong-province","locality_id":locality_id}),
+    ] {
+        let (status, body) = call(
+            app.clone(),
+            Method::POST,
+            "/api/v1/admin/clinics",
+            &subject,
+            serde_json::to_vec(&invalid).unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"]["code"],
+            "invalid_request"
+        );
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM clinics WHERE slug=$1")
+            .bind(format!("invalid-{geo_suffix}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
     let (status, body) = call(
         app.clone(),
         Method::POST,
@@ -509,6 +548,23 @@ async fn platform_http_clinic_lifecycle_preserves_publication_and_audit_semantic
         .0,
         StatusCode::OK
     );
+    sqlx::query("DELETE FROM clinic_directory_profiles WHERE clinic_id=$1")
+        .bind(Uuid::parse_str(clinic).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body) = call(app.clone(), Method::POST, &publish, &subject, vec![]).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"]["code"],
+        "state_conflict"
+    );
+    sqlx::query("INSERT INTO clinic_directory_profiles(clinic_id,locality_id) VALUES($1,$2)")
+        .bind(Uuid::parse_str(clinic).unwrap())
+        .bind(&locality_id)
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(
         call(
             app.clone(),
@@ -520,6 +576,44 @@ async fn platform_http_clinic_lifecycle_preserves_publication_and_audit_semantic
         .await
         .0,
         StatusCode::OK
+    );
+    let (status, body) = call(
+        app.clone(),
+        Method::GET,
+        &format!("/api/v1/clinics?name={geo_suffix}&province={province_id}&locality={locality_id}"),
+        &subject,
+        vec![],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["slug"] == create_slug)
+            .count(),
+        1
+    );
+    let (status, body) = call(
+        app.clone(),
+        Method::GET,
+        &format!(
+            "/api/v1/clinics?name={geo_suffix}&province=wrong-province&locality={locality_id}"
+        ),
+        &subject,
+        vec![],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["slug"] != create_slug)
     );
     assert_eq!(
         call(app.clone(), Method::POST, &publish, &subject, vec![])

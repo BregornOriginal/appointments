@@ -92,6 +92,7 @@ export function App() {
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [paginationLoading, setPaginationLoading] = useState(false);
   const [paginationError, setPaginationError] = useState("");
+  const [directoryError, setDirectoryError] = useState("");
   const [paginationStopped, setPaginationStopped] = useState(false);
   const [clinic, setClinic] = useState<ClinicDetail>();
   const [slug, setSlug] = useState("");
@@ -333,7 +334,7 @@ export function App() {
       if (isPagination) setPaginationError(errorText(cause));
       else {
         setClinics([]);
-        setError(errorText(cause));
+        setDirectoryError(errorText(cause));
         setLoading(false);
       }
     } finally {
@@ -363,6 +364,7 @@ export function App() {
     setNextCursor(null);
     setPaginationError("");
     setPaginationStopped(false);
+    setDirectoryError("");
     setLoading(true);
     setError("");
     resetDirectorySelection();
@@ -398,10 +400,15 @@ export function App() {
       return;
     void requestDirectoryPage(appliedFilters, catalogRequest.current, nextCursor);
   }
+  function retryDirectorySearch() {
+    if (!sessionActive.current || reservationPendingRef.current) return;
+    void startDirectorySearch(appliedFilters);
+  }
   useEffect(() => {
     if (authStatus !== "authenticated") {
       catalogRequest.current += 1;
       setClinics([]);
+      setDirectoryError("");
       setDraftFilters(emptyDirectoryFilters);
       setAppliedFilters(emptyDirectoryFilters);
       setNextCursor(null);
@@ -755,19 +762,107 @@ export function App() {
           <>
             <OperationalWorkspace onCatalogChanged={refreshPublicCatalog} />
             {patientView === "booking" && (
+              <section className="app-section directory-filters-section">
+                <h2>Encontrá tu próximo turno</h2>
+                <p>Buscá una clínica y consultá sus horarios disponibles.</p>
+                <h3>Buscar clínicas</h3>
+                <form onSubmit={submitDirectorySearch}>
+                  <div className="directory-field">
+                    <label htmlFor="directory-name">Nombre de la clínica</label>
+                    <input
+                      id="directory-name"
+                      value={draftFilters.name}
+                      onChange={(event) =>
+                        setDraftFilters((current) => ({ ...current, name: event.target.value }))
+                      }
+                    />
+                  </div>
+                  <div className="directory-field">
+                    <label htmlFor="directory-province">Provincia</label>
+                    <select
+                      id="directory-province"
+                      value={draftFilters.province}
+                      onChange={(event) =>
+                        setDraftFilters((current) => ({
+                          ...current,
+                          province: event.target.value,
+                          locality: "",
+                        }))
+                      }
+                      disabled={geographicLoading}
+                    >
+                      <option value="">Todas las provincias</option>
+                      {geographicCatalog?.provinces.map((province) => (
+                        <option key={province.id} value={province.id}>
+                          {province.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="directory-field">
+                    <label htmlFor="directory-locality">Localidad</label>
+                    <select
+                      id="directory-locality"
+                      value={draftFilters.locality}
+                      onChange={(event) =>
+                        setDraftFilters((current) => ({ ...current, locality: event.target.value }))
+                      }
+                      disabled={!draftFilters.province || geographicLoading}
+                    >
+                      <option value="">Todas las localidades</option>
+                      {geographicCatalog?.localities
+                        .filter((locality) => locality.province_id === draftFilters.province)
+                        .map((locality) => (
+                          <option key={locality.id} value={locality.id}>
+                            {locality.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  {geographicLoading && <p role="status">Cargando ubicaciones…</p>}
+                  {geographicError && (
+                    <p role="alert">No se pudieron cargar las ubicaciones: {geographicError}</p>
+                  )}
+                  <div className="directory-actions">
+                    <button type="submit" className="primary-button" disabled={reservationPending}>
+                      Buscar clínicas
+                    </button>
+                    <button
+                      type="button"
+                      onClick={clearDirectorySearch}
+                      disabled={reservationPending}
+                    >
+                      Limpiar
+                    </button>
+                  </div>
+                </form>
+              </section>
+            )}
+            {patientView === "booking" && (
               <section className="app-section catalog-section">
-                <h2>Clínicas publicadas</h2>
+                <h2>Clínicas disponibles</h2>
                 {loading ? (
                   <p role="status">Cargando clínicas…</p>
-                ) : error && clinics.length === 0 ? (
-                  <p role="alert">No se pudieron cargar las clínicas: {error}</p>
+                ) : directoryError && clinics.length === 0 ? (
+                  <>
+                    <p role="alert">No se pudieron cargar las clínicas: {directoryError}</p>
+                    <button
+                      type="button"
+                      className="primary-button"
+                      onClick={retryDirectorySearch}
+                      disabled={reservationPending}
+                    >
+                      Reintentar búsqueda
+                    </button>
+                  </>
                 ) : clinics.length === 0 ? (
-                  <p role="status">No hay clínicas publicadas.</p>
+                  <p role="status">No hay clínicas disponibles.</p>
                 ) : (
                   <>
                     <p className="catalog-count" role="status">
                       {clinics.length}{" "}
-                      {clinics.length === 1 ? "clínica cargada" : "clínicas cargadas"}
+                      {clinics.length === 1 ? "clínica mostrada" : "clínicas mostradas"}
+                      <span className="catalog-order">Orden alfabético</span>
                     </p>
                     <div
                       className="clinic-card-list"
@@ -791,15 +886,16 @@ export function App() {
                             </div>
                             <button
                               type="button"
-                              className={selected ? "primary-button" : ""}
+                              className={selected ? "primary-button" : "directory-primary-button"}
                               aria-label={`${
-                                selected ? "Clínica seleccionada" : "Seleccionar clínica"
+                                selected ? "Clínica seleccionada" : "Ver disponibilidad"
                               }: ${item.name}`}
                               aria-pressed={selected}
                               disabled={reservationPending}
                               onClick={() => void chooseClinic(item.slug)}
                             >
-                              {selected ? "Clínica seleccionada" : "Seleccionar clínica"}
+                              {selected ? "Clínica seleccionada" : "Ver disponibilidad"}
+                              {!selected && <span className="sr-only"> Seleccionar clínica</span>}
                             </button>
                           </article>
                         );
@@ -820,10 +916,11 @@ export function App() {
                       ? "Cargando más…"
                       : paginationError
                         ? "Reintentar carga"
-                        : "Cargar más"}
+                        : "Cargar más clínicas"}
                   </button>
                 ) : (
-                  !loading && <p role="status">No hay más clínicas para cargar.</p>
+                  !loading &&
+                  !directoryError && <p role="status">No hay más clínicas para cargar.</p>
                 )}
               </section>
             )}
@@ -936,73 +1033,6 @@ export function App() {
                     )}
                   </div>
                 )}
-              </section>
-            )}
-            {patientView === "booking" && (
-              <section className="app-section directory-filters-section">
-                <h2>Buscar clínicas</h2>
-                <form onSubmit={submitDirectorySearch}>
-                  <label htmlFor="directory-name">Nombre</label>
-                  <input
-                    id="directory-name"
-                    value={draftFilters.name}
-                    onChange={(event) =>
-                      setDraftFilters((current) => ({ ...current, name: event.target.value }))
-                    }
-                  />
-                  <label htmlFor="directory-province">Provincia</label>
-                  <select
-                    id="directory-province"
-                    value={draftFilters.province}
-                    onChange={(event) =>
-                      setDraftFilters((current) => ({
-                        ...current,
-                        province: event.target.value,
-                        locality: "",
-                      }))
-                    }
-                    disabled={geographicLoading}
-                  >
-                    <option value="">Todas las provincias</option>
-                    {geographicCatalog?.provinces.map((province) => (
-                      <option key={province.id} value={province.id}>
-                        {province.name}
-                      </option>
-                    ))}
-                  </select>
-                  <label htmlFor="directory-locality">Localidad</label>
-                  <select
-                    id="directory-locality"
-                    value={draftFilters.locality}
-                    onChange={(event) =>
-                      setDraftFilters((current) => ({ ...current, locality: event.target.value }))
-                    }
-                    disabled={!draftFilters.province || geographicLoading}
-                  >
-                    <option value="">Todas las localidades</option>
-                    {geographicCatalog?.localities
-                      .filter((locality) => locality.province_id === draftFilters.province)
-                      .map((locality) => (
-                        <option key={locality.id} value={locality.id}>
-                          {locality.name}
-                        </option>
-                      ))}
-                  </select>
-                  {geographicLoading && <p role="status">Cargando ubicaciones…</p>}
-                  {geographicError && (
-                    <p role="alert">No se pudieron cargar las ubicaciones: {geographicError}</p>
-                  )}
-                  <button type="submit" disabled={reservationPending}>
-                    Buscar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={clearDirectorySearch}
-                    disabled={reservationPending}
-                  >
-                    Limpiar
-                  </button>
-                </form>
               </section>
             )}
             {patientView === "appointments" && (

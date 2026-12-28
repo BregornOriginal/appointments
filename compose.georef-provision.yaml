@@ -1,0 +1,23 @@
+# Temporary one-off configuration; never use `up` for this service.
+services:
+  georef-provision:
+    image: ${BOOKFLOW_GEOREF_IMAGE:?Set the separately built backend image}
+    profiles: [georef]
+    entrypoint: [/usr/local/bin/bookflow-georef]
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-bookflow}:${POSTGRES_PASSWORD:-bookflow}@database:5432/${POSTGRES_DB:-bookflow}
+      BOOKFLOW_AUTH_DISCOVERY_URL: http://keycloak:8080/realms/bookflow-local/.well-known/openid-configuration
+      BOOKFLOW_AUTH_ISSUER: http://localhost:8180/realms/bookflow-local
+      BOOKFLOW_AUTH_AUDIENCE: bookflow-api
+      BOOKFLOW_GEOREF_DIR: /opt/bookflow/georef
+      BOOKFLOW_DEMO_PROJECT: ${COMPOSE_PROJECT_NAME:?Set the intended Compose project}
+      BOOKFLOW_DEMO_TARGET: ${BOOKFLOW_DEMO_TARGET:?Set the approved local target}
+    volumes:
+      - ./backend/data/georef:/opt/bookflow/georef:ro
+    ports:
+      - "127.0.0.1:18082:18082"
+    networks: [bookflow, edge]

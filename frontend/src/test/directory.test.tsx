@@ -21,6 +21,7 @@ vi.mock("../auth/authClient", () => ({
 }));
 
 import { App } from "../app/App";
+import { accessToken } from "../auth/authClient";
 
 const province = { id: "06", name: "Buenos Aires" };
 const locality = {
@@ -220,13 +221,20 @@ describe("directory search, geography, and pagination", () => {
       ),
     ]);
     const { container, root } = await renderApp();
-    expect(container.textContent).toContain("1 clínica cargada");
+    const searchSection = container.querySelector(".directory-filters-section");
+    const catalogSection = container.querySelector(".catalog-section");
+    expect(searchSection).toBeTruthy();
+    expect(catalogSection).toBeTruthy();
+    expect(
+      searchSection!.compareDocumentPosition(catalogSection!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(container.textContent).toContain("1 clínica mostrada");
     expect(container.textContent).toContain("Buenos Aires");
     expect(container.textContent).toContain("16 de Julio");
     expect(container.textContent).toContain("Atención general");
     const button = container.querySelector(".clinic-card button") as HTMLButtonElement;
     expect(button.getAttribute("aria-pressed")).toBe("false");
-    expect(button.getAttribute("aria-label")).toBe("Seleccionar clínica: One");
+    expect(button.getAttribute("aria-label")).toBe("Ver disponibilidad: One");
     await act(async () => button.click());
     expect(button.getAttribute("aria-pressed")).toBe("true");
     expect(button.textContent).toContain("seleccionada");
@@ -272,6 +280,7 @@ describe("directory search, geography, and pagination", () => {
     expect(container.querySelector(".clinic-public-profile")).toBeNull();
     expect(container.textContent).not.toContain("undefined");
     expect(container.textContent).not.toContain("null");
+    expect(container.querySelector(".clinic-card-location")).toBeNull();
     root.unmount();
     container.remove();
   });
@@ -304,8 +313,8 @@ describe("directory search, geography, and pagination", () => {
     const { container, root } = await renderApp();
     const buttons = [...container.querySelectorAll(".clinic-card button")] as HTMLButtonElement[];
     expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
-      "Seleccionar clínica: One",
-      "Seleccionar clínica: Two",
+      "Ver disponibilidad: One",
+      "Ver disponibilidad: Two",
     ]);
     await act(async () => buttons[0].click());
     expect(container.textContent).toContain("Código postal: 7300");
@@ -384,11 +393,91 @@ describe("directory search, geography, and pagination", () => {
       page([{ id: "3", slug: "three", name: "Three" }], null),
     ]);
     const { container, root } = await renderApp();
-    await act(async () => click(container, "Cargar más"));
+    expect(
+      [...container.querySelectorAll(".clinic-card h3")].map((node) => node.textContent),
+    ).toEqual(["One", "Two"]);
+    await act(async () => click(container, "Cargar más clínicas"));
     expect(calls).toContain("/api/v1/clinics?limit=20&cursor=opaque-A");
     expect(container.querySelector("#directory-name")).toBeTruthy();
     expect(container.textContent).toContain("Three");
+    expect(container.textContent).toContain("3 clínicas mostradas");
+    expect(
+      [...container.querySelectorAll(".clinic-card h3")].map((node) => node.textContent),
+    ).toEqual(["One", "Two", "Three"]);
     expect(container.textContent).toContain("No hay más clínicas para cargar.");
+    root.unmount();
+    container.remove();
+  });
+
+  it("distinguishes initial failure from exhaustion and retries with applied filters", async () => {
+    const calls: string[] = [];
+    let resolveInitial!: (response: Response) => void;
+    let filteredAttempts = 0;
+    globalThis.fetch = vi.fn((input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url === "/api/v1/clinics?limit=20")
+        return new Promise<Response>((resolve) => {
+          resolveInitial = resolve;
+        });
+      if (url === "/generated/georef/provinces.json")
+        return Promise.resolve(new Response(JSON.stringify([province])));
+      if (url === "/generated/georef/localities.json")
+        return Promise.resolve(new Response(JSON.stringify([locality])));
+      if (url === "/api/v1/clinics?name=Applied&province=06&locality=06049050&limit=20") {
+        filteredAttempts += 1;
+        return Promise.resolve(
+          filteredAttempts === 1
+            ? new Response(
+                JSON.stringify({ error: { code: "service_unavailable", message: "retry" } }),
+                { status: 503 },
+              )
+            : new Response(
+                JSON.stringify({ data: page([{ id: "1", slug: "one", name: "One" }], null) }),
+              ),
+        );
+      }
+      throw new Error(`Unexpected endpoint: ${url}`);
+    }) as typeof fetch;
+    const { container, root } = await renderApp();
+    expect(container.textContent).toContain("Cargando clínicas…");
+    await act(async () => resolveInitial(new Response(JSON.stringify({ data: page([], null) }))));
+    expect(container.textContent).toContain("No hay clínicas disponibles.");
+    const setValue = async (selector: string, value: string) => {
+      await act(async () => {
+        const element = container.querySelector(selector) as HTMLInputElement | HTMLSelectElement;
+        const setter = Object.getOwnPropertyDescriptor(element.constructor.prototype, "value")?.set;
+        setter?.call(element, value);
+        element.dispatchEvent(
+          new Event(element instanceof HTMLInputElement ? "input" : "change", { bubbles: true }),
+        );
+      });
+    };
+    await setValue("#directory-name", "Applied");
+    await setValue("#directory-province", "06");
+    await setValue("#directory-locality", "06049050");
+    await act(async () =>
+      (container.querySelector(".directory-filters-section form") as HTMLFormElement).dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      ),
+    );
+    expect(container.textContent).toContain("No se pudieron cargar las clínicas");
+    expect(container.textContent).not.toContain("No hay más clínicas para cargar.");
+    await setValue("#directory-name", "draft-only");
+    const retry = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Reintentar búsqueda",
+    ) as HTMLButtonElement;
+    const beforeRetry = calls.length;
+    await act(async () => retry.click());
+    expect(calls).toHaveLength(beforeRetry + 1);
+    expect(calls.at(-1)).toBe(
+      "/api/v1/clinics?name=Applied&province=06&locality=06049050&limit=20",
+    );
+    expect(calls).not.toContain("/api/v1/clinics?name=draft-only&limit=20");
+    expect((container.querySelector("#directory-name") as HTMLInputElement).value).toBe(
+      "draft-only",
+    );
+    expect(container.textContent).toContain("One");
     root.unmount();
     container.remove();
   });
@@ -414,7 +503,7 @@ describe("directory search, geography, and pagination", () => {
       });
     }) as typeof fetch;
     const { container, root } = await renderApp();
-    await act(async () => click(container, "Cargar más"));
+    await act(async () => click(container, "Cargar más clínicas"));
     const paginationButton = [...container.querySelectorAll(".catalog-section button")].find(
       (button) => button.textContent?.includes("Cargando más"),
     ) as HTMLButtonElement | undefined;
@@ -423,12 +512,20 @@ describe("directory search, geography, and pagination", () => {
     resolvePage(new Response(JSON.stringify({ error: { message: "temporary" } }), { status: 503 }));
     await act(async () => undefined);
     expect(container.textContent).toContain("unknown_error");
+    expect(
+      [...container.querySelectorAll(".clinic-card h3")].map((node) => node.textContent),
+    ).toEqual(["One"]);
+    expect(calls.filter((url) => url === "/api/v1/clinics?limit=20&cursor=A")).toHaveLength(1);
     await act(async () => click(container, "Reintentar carga"));
+    expect(calls.filter((url) => url === "/api/v1/clinics?limit=20&cursor=A")).toHaveLength(2);
     resolvePage(
       new Response(JSON.stringify({ data: page([{ id: "2", slug: "two", name: "Two" }], null) })),
     );
     await act(async () => undefined);
     expect(container.textContent).toContain("Two");
+    expect(
+      [...container.querySelectorAll(".clinic-card h3")].map((node) => node.textContent),
+    ).toEqual(["One", "Two"]);
     root.unmount();
     container.remove();
   });
@@ -462,7 +559,7 @@ describe("directory search, geography, and pagination", () => {
       return Promise.resolve(new Response(JSON.stringify({ data: page([], null) })));
     }) as typeof fetch;
     const { container, root } = await renderApp();
-    await act(async () => click(container, "Cargar más"));
+    await act(async () => click(container, "Cargar más clínicas"));
     const name = container.querySelector("#directory-name") as HTMLInputElement;
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
@@ -503,10 +600,16 @@ describe("directory search, geography, and pagination", () => {
             ];
       installFetch(pages);
       const { container, root } = await renderApp();
-      await act(async () => click(container, "Cargar más"));
-      if (scenario === "multi-cursor cycle") await act(async () => click(container, "Cargar más"));
+      await act(async () => click(container, "Cargar más clínicas"));
+      if (scenario === "multi-cursor cycle")
+        await act(async () => click(container, "Cargar más clínicas"));
       expect(container.textContent).toContain("integridad del cursor");
       expect(container.textContent).not.toContain("Bad");
+      expect(
+        [...container.querySelectorAll(".catalog-section button")].some((button) =>
+          ["Cargar más clínicas", "Reintentar carga"].includes(button.textContent ?? ""),
+        ),
+      ).toBe(false);
       root.unmount();
       container.remove();
     },
@@ -551,6 +654,198 @@ describe("directory search, geography, and pagination", () => {
     expect(calls.filter((url) => url.includes("/api/v1/clinics?limit=20")).length).toBeGreaterThan(
       1,
     );
+    root.unmount();
+    container.remove();
+  });
+
+  it("preserves directory and booking state across patient navigation and profile interaction", async () => {
+    authState.getToken.mockResolvedValue("ready-token");
+    vi.mocked(accessToken).mockResolvedValue("ready-token");
+    const calls: string[] = [];
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes("/generated/georef/provinces.json"))
+        return new Response(JSON.stringify([province]));
+      if (url.includes("/generated/georef/localities.json"))
+        return new Response(JSON.stringify([locality]));
+      if (url === "/api/v1/me/profile")
+        return new Response(
+          JSON.stringify({
+            data: {
+              user_id: "patient-1",
+              first_name: "Ada",
+              last_name: "Lovelace",
+              document_type: null,
+              document_number: null,
+              birth_date: null,
+              contact_email: null,
+              phone: null,
+              province: null,
+              city: null,
+            },
+          }),
+        );
+      if (url === "/api/v1/appointments" || url === "/api/v1/me/memberships")
+        return new Response(JSON.stringify({ data: [] }));
+      if (url === "/api/v1/admin/me")
+        return new Response(
+          JSON.stringify({ error: { code: "forbidden", message: "Forbidden" } }),
+          { status: 403 },
+        );
+      if (url.includes("/availability?"))
+        return new Response(
+          JSON.stringify({
+            data: {
+              duration_minutes: 30,
+              slots: [{ starts_at: "2030-01-02T12:00:00Z", ends_at: "2030-01-02T12:30:00Z" }],
+            },
+          }),
+        );
+      if (url.includes("/api/v1/clinics/one"))
+        return new Response(
+          JSON.stringify({
+            data: {
+              summary: { id: "1", slug: "one", name: "Applied", timezone: "UTC" },
+              profile: null,
+              professionals: [{ id: "pro", display_name: "Dr. Pro", service_ids: ["svc"] }],
+              services: [{ id: "svc", name: "Consulta", duration_minutes: 30, price_cents: 100 }],
+            },
+          }),
+        );
+      if (url === "/api/v1/clinics?limit=20")
+        return new Response(
+          JSON.stringify({ data: page([{ id: "1", slug: "one", name: "Initial" }], "initial") }),
+        );
+      if (url === "/api/v1/clinics?name=Applied&province=06&locality=06049050&limit=20")
+        return new Response(
+          JSON.stringify({
+            data: page([{ id: "1", slug: "one", name: "Applied" }], "opaque-next"),
+          }),
+        );
+      if (
+        url ===
+        "/api/v1/clinics?name=Applied&province=06&locality=06049050&limit=20&cursor=opaque-next"
+      )
+        return new Response(
+          JSON.stringify({ data: page([{ id: "2", slug: "two", name: "Appended" }], null) }),
+        );
+      throw new Error(`Unexpected endpoint: ${url}`);
+    }) as typeof fetch;
+    authState.status = "authenticated";
+    authState.userId = "patient-1";
+    const { container, root } = await renderApp();
+    expect(calls).toContain("/api/v1/me/profile");
+    const name = container.querySelector("#directory-name") as HTMLInputElement;
+    const provinceSelect = container.querySelector("#directory-province") as HTMLSelectElement;
+    const localitySelect = container.querySelector("#directory-locality") as HTMLSelectElement;
+    const setValue = (element: HTMLInputElement | HTMLSelectElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(element.constructor.prototype, "value")?.set;
+      setter?.call(element, value);
+      element.dispatchEvent(
+        new Event(element instanceof HTMLInputElement ? "input" : "change", { bubbles: true }),
+      );
+    };
+    await act(async () => setValue(name, "Applied"));
+    await act(async () => setValue(provinceSelect, "06"));
+    await act(async () => setValue(localitySelect, "06049050"));
+    await act(async () => {
+      const form = container.querySelector(".directory-filters-section form") as HTMLFormElement;
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(calls).toContain("/api/v1/clinics?name=Applied&province=06&locality=06049050&limit=20");
+    await act(async () => setValue(name, "Draft"));
+    await act(async () =>
+      (container.querySelector(".clinic-card button") as HTMLButtonElement).click(),
+    );
+    const selects = [
+      ...container.querySelectorAll(".clinic-section select"),
+    ] as HTMLSelectElement[];
+    await act(async () => setValue(selects[0], "pro"));
+    await act(async () => setValue(selects[1], "svc"));
+    const date = container.querySelector(".clinic-section input[type='date']") as HTMLInputElement;
+    await act(async () => setValue(date, "2030-01-02"));
+    await act(async () => click(container, "Consultar disponibilidad"));
+    await act(async () => undefined);
+    expect(calls).toContain(
+      "/api/v1/clinics/one/availability?professional_id=pro&service_id=svc&date=2030-01-02",
+    );
+    const assertBooking = (headings: string[], continuation: boolean) => {
+      expect((container.querySelector("#directory-name") as HTMLInputElement).value).toBe("Draft");
+      expect((container.querySelector("#directory-province") as HTMLSelectElement).value).toBe(
+        "06",
+      );
+      expect((container.querySelector("#directory-locality") as HTMLSelectElement).value).toBe(
+        "06049050",
+      );
+      expect(
+        [...container.querySelectorAll(".clinic-card h3")].map((node) => node.textContent),
+      ).toEqual(headings);
+      expect(container.querySelector(".clinic-card button")?.getAttribute("aria-pressed")).toBe(
+        "true",
+      );
+      const bookingSelects = [
+        ...container.querySelectorAll(".clinic-section select"),
+      ] as HTMLSelectElement[];
+      expect(bookingSelects[0].value).toBe("pro");
+      expect(bookingSelects[1].value).toBe("svc");
+      expect(
+        (container.querySelector(".clinic-section input[type='date']") as HTMLInputElement).value,
+      ).toBe("2030-01-02");
+      expect(
+        [...container.querySelectorAll(".clinic-section button")].some((button) =>
+          button.textContent?.includes("Reservar"),
+        ),
+      ).toBe(true);
+      expect(
+        [...container.querySelectorAll(".catalog-section button")].some(
+          (button) => button.textContent === "Cargar más clínicas",
+        ),
+      ).toBe(continuation);
+    };
+    assertBooking(["Applied"], true);
+    const beforeNavigation = calls.length;
+    const press = async (selector: string, label: string) => {
+      const button = [...container.querySelectorAll<HTMLButtonElement>(selector)].find((item) =>
+        item.textContent?.includes(label),
+      );
+      expect(button).toBeDefined();
+      await act(async () => button!.click());
+    };
+    await press(".patient-header-nav button", "Mis turnos");
+    expect(calls).toHaveLength(beforeNavigation);
+    expect(container.querySelector(".appointments-section")).not.toBeNull();
+    expect(container.querySelector(".directory-filters-section")).toBeNull();
+    expect(container.querySelector(".catalog-section")).toBeNull();
+    expect(container.querySelector(".clinic-section")).toBeNull();
+    await press(".patient-header-nav button", "Buscar turnos");
+    expect(calls).toHaveLength(beforeNavigation);
+    assertBooking(["Applied"], true);
+    await press(".header-actions button", "Mi perfil");
+    expect(calls).toHaveLength(beforeNavigation);
+    expect(container.querySelector(".profile-form")).not.toBeNull();
+    expect((container.querySelector("#profile-first_name") as HTMLInputElement).value).toBe("Ada");
+    await press(".profile-form button", "Cancelar");
+    expect(calls).toHaveLength(beforeNavigation);
+    expect(container.querySelector(".profile-section")).toBeNull();
+    assertBooking(["Applied"], true);
+    expect(calls.length).toBe(beforeNavigation);
+    expect((container.querySelector("#directory-name") as HTMLInputElement).value).toBe("Draft");
+    expect(container.querySelector(".clinic-card h3")?.textContent).toBe("Applied");
+    expect(container.querySelector(".clinic-card button")?.getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(container.textContent).toContain("Horarios");
+    await act(async () => click(container, "Cargar más clínicas"));
+    expect(calls).toHaveLength(beforeNavigation + 1);
+    expect(calls.at(-1)).toBe(
+      "/api/v1/clinics?name=Applied&province=06&locality=06049050&limit=20&cursor=opaque-next",
+    );
+    assertBooking(["Applied", "Appended"], false);
+    authState.getToken.mockReset();
+    vi.mocked(accessToken).mockReset();
     root.unmount();
     container.remove();
   });

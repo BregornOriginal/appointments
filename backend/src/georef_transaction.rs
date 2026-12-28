@@ -19,7 +19,7 @@ use crate::georef_lifecycle::{
 };
 use crate::georef_validation::ValidatedCandidate;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CandidateIdentity {
     snapshot_id: String,
     schema_version: u32,
@@ -430,20 +430,20 @@ impl TrustedReconciliationResult {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct GeographicState {
     pub provinces: BTreeMap<String, GeographicProvinceState>,
     pub localities: BTreeMap<String, GeographicLocalityState>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GeographicProvinceState {
     pub name: String,
     pub source: Option<String>,
     pub observation_snapshot_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GeographicLocalityState {
     pub province_id: String,
     pub name: String,

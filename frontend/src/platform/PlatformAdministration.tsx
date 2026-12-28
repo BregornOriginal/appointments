@@ -16,6 +16,8 @@ import {
   type ClinicOwnerMembership,
   type EligibleOwner,
 } from "../api/platformAdministration";
+import { loadGeographicCatalog, type GeographicCatalog } from "../georef/catalog";
+import { DirectoryProfileEditor } from "../operational/DirectoryProfileEditor";
 import { useAuth } from "../auth/AuthProvider";
 
 type AuthorityState = "anonymous" | "loading" | "authorized" | "forbidden" | "unavailable";
@@ -406,7 +408,14 @@ export function PlatformAdministration({
     name: "",
     slug: "",
     timezone: "America/Argentina/Buenos_Aires",
+    province_id: "",
+    locality_id: "",
   });
+  const [geographicCatalog, setGeographicCatalog] = useState<GeographicCatalog>();
+  const [geographicLoading, setGeographicLoading] = useState(false);
+  const [geographicError, setGeographicError] = useState("");
+  const geographicRequest = useRef(0);
+  const [geographicRetry, setGeographicRetry] = useState(0);
   const [mutationLoading, setMutationLoading] = useState(false);
   const [administrativeGeneration, setAdministrativeGeneration] = useState(0);
 
@@ -423,7 +432,17 @@ export function PlatformAdministration({
     setLoading(false);
     setDetailLoading(false);
     setMutationLoading(false);
-    setForm({ name: "", slug: "", timezone: "America/Argentina/Buenos_Aires" });
+    setForm({
+      name: "",
+      slug: "",
+      timezone: "America/Argentina/Buenos_Aires",
+      province_id: "",
+      locality_id: "",
+    });
+    setGeographicCatalog(undefined);
+    setGeographicError("");
+    geographicRequest.current += 1;
+    setGeographicRetry(0);
     loadingRequest.current = false;
     mutationRequest.current = false;
     setError("");
@@ -455,6 +474,30 @@ export function PlatformAdministration({
       generation.current += 1;
     };
   }, [ready, auth.status, auth.userId]);
+
+  useEffect(() => {
+    if (!formOpen || geographicCatalog) return;
+    const request = ++geographicRequest.current;
+    setGeographicLoading(true);
+    setGeographicError("");
+    void loadGeographicCatalog()
+      .then((catalog) => {
+        if (request === geographicRequest.current) setGeographicCatalog(catalog);
+      })
+      .catch(() => {
+        if (request === geographicRequest.current)
+          setGeographicError("No se pudieron cargar las provincias y localidades.");
+      })
+      .finally(() => {
+        if (request === geographicRequest.current) setGeographicLoading(false);
+      });
+    return () => {
+      if (request === geographicRequest.current) {
+        geographicRequest.current += 1;
+        setGeographicLoading(false);
+      }
+    };
+  }, [formOpen, geographicCatalog, geographicRetry]);
 
   async function loadClinics(pageCursor: string | null = null) {
     if (
@@ -529,7 +572,8 @@ export function PlatformAdministration({
       mutationRequest.current ||
       !form.name.trim() ||
       !form.slug.trim() ||
-      !form.timezone.trim()
+      !form.timezone.trim() ||
+      !geographySelectionValid
     ) {
       setError("Completá todos los campos.");
       return;
@@ -554,7 +598,7 @@ export function PlatformAdministration({
         setError("Ya existe una clínica con ese slug. Revisá el slug e intentá nuevamente.");
       else if (cause instanceof ApiError && cause.status === 400)
         setError(
-          "No se pudo validar la clínica. Revisá el nombre, el slug y la zona horaria IANA (por ejemplo, America/Argentina/Buenos_Aires).",
+          "No se pudo validar la clínica. Revisá los datos y la provincia/localidad seleccionadas.",
         );
       else setError("No se pudo crear la clínica. Revisá los datos ingresados.");
     } finally {
@@ -564,6 +608,19 @@ export function PlatformAdministration({
       }
     }
   }
+
+  const geographySelectionValid = (() => {
+    const province = geographicCatalog?.provinces.find((item) => item.id === form.province_id);
+    const locality = geographicCatalog?.localities.find((item) => item.id === form.locality_id);
+    return (
+      Boolean(geographicCatalog) &&
+      !geographicLoading &&
+      !geographicError &&
+      Boolean(province) &&
+      Boolean(locality) &&
+      locality?.province_id === form.province_id
+    );
+  })();
 
   async function changePublication() {
     if (
@@ -602,7 +659,11 @@ export function PlatformAdministration({
       if (cause instanceof ApiError && cause.status === 403) {
         invalidateAdministrativeAccess(current);
       } else if (cause instanceof ApiError && cause.status === 409)
-        setError("La clínica necesita un Owner activo para publicarse.");
+        setError(
+          publish
+            ? "No se pudo publicar: la clínica necesita un Owner activo y una localidad geográfica disponible."
+            : "No se pudo despublicar por un conflicto de estado.",
+        );
       else setError("No se pudo actualizar la publicación.");
     } finally {
       if (current === generation.current) {
@@ -629,7 +690,13 @@ export function PlatformAdministration({
     setDetailLoading(false);
     setMutationLoading(false);
     setError("");
-    setForm({ name: "", slug: "", timezone: "America/Argentina/Buenos_Aires" });
+    setForm({
+      name: "",
+      slug: "",
+      timezone: "America/Argentina/Buenos_Aires",
+      province_id: "",
+      locality_id: "",
+    });
     loadingRequest.current = false;
     mutationRequest.current = false;
   }
@@ -700,10 +767,67 @@ export function PlatformAdministration({
                   onChange={(event) => setForm({ ...form, timezone: event.target.value })}
                 />
               </label>
+              <label>
+                Provincia
+                <select
+                  required
+                  value={form.province_id}
+                  disabled={geographicLoading || !!geographicError || mutationLoading}
+                  onChange={(event) =>
+                    setForm({ ...form, province_id: event.target.value, locality_id: "" })
+                  }
+                >
+                  <option value="">Seleccionar provincia</option>
+                  {geographicCatalog?.provinces.map((province) => (
+                    <option key={province.id} value={province.id}>
+                      {province.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Localidad
+                <select
+                  required
+                  value={form.locality_id}
+                  disabled={
+                    !form.province_id || geographicLoading || !!geographicError || mutationLoading
+                  }
+                  onChange={(event) => setForm({ ...form, locality_id: event.target.value })}
+                >
+                  <option value="">Seleccionar localidad</option>
+                  {geographicCatalog?.localities
+                    .filter((locality) => locality.province_id === form.province_id)
+                    .map((locality) => (
+                      <option key={locality.id} value={locality.id}>
+                        {locality.name}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              {geographicLoading && <p role="status">Cargando provincias y localidades…</p>}
+              {geographicError && (
+                <>
+                  <p role="alert">{geographicError}</p>
+                  <button type="button" onClick={() => setGeographicRetry((value) => value + 1)}>
+                    Reintentar ubicaciones
+                  </button>
+                </>
+              )}
               <p className="form-hint">
                 Usá una zona horaria IANA, por ejemplo <code>America/Argentina/Buenos_Aires</code>.
               </p>
-              <button className="primary-button" type="submit" disabled={mutationLoading}>
+              <button
+                className="primary-button"
+                type="submit"
+                disabled={
+                  mutationLoading ||
+                  geographicLoading ||
+                  Boolean(geographicError) ||
+                  !geographicCatalog ||
+                  !geographySelectionValid
+                }
+              >
                 {mutationLoading ? "Creando…" : "Crear clínica"}
               </button>
             </form>
@@ -759,6 +883,11 @@ export function PlatformAdministration({
                 {selected.publication_status === "draft" ? "Borrador" : "Publicada"}
               </p>
               <p>{new Date(selected.created_at).toLocaleDateString("es-AR")}</p>
+              <DirectoryProfileEditor
+                key={`${authorizedIdentity}:${selected.clinic_id}`}
+                clinicId={selected.clinic_id}
+                canEdit
+              />
               <ClinicOwnershipPanel
                 key={`${administrativeGeneration}:${selected.clinic_id}`}
                 clinicId={selected.clinic_id}

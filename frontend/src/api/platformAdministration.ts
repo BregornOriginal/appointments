@@ -14,6 +14,20 @@ export interface AdminClinic {
   created_at: string;
 }
 
+export interface DirectoryProfile {
+  locality_id: string | null;
+  province_id: string | null;
+  province: string | null;
+  locality: string | null;
+  address_line: string | null;
+  postal_code: string | null;
+  public_phone: string | null;
+  public_email: string | null;
+  website_url: string | null;
+  short_description: string | null;
+  updated_at: string;
+}
+
 export interface PaginatedClinicResponse {
   items: AdminClinic[];
   next_cursor: string | null;
@@ -97,8 +111,26 @@ export function createAdminClinic(input: {
   name: string;
   slug: string;
   timezone: string;
+  province_id: string;
+  locality_id: string;
 }): Promise<AdminClinic> {
   return authenticatedRequest("/admin/clinics", { method: "POST", body: JSON.stringify(input) });
+}
+
+export function getDirectoryProfile(clinicId: string): Promise<DirectoryProfile | null> {
+  return authenticatedRequest(
+    `/management/clinics/${encodeURIComponent(clinicId)}/directory-profile`,
+  );
+}
+
+export function replaceDirectoryProfile(
+  clinicId: string,
+  profile: Omit<DirectoryProfile, "province_id" | "province" | "locality" | "updated_at">,
+): Promise<DirectoryProfile | null> {
+  return authenticatedRequest(
+    `/management/clinics/${encodeURIComponent(clinicId)}/directory-profile`,
+    { method: "PUT", body: JSON.stringify(profile) },
+  );
 }
 export function publishAdminClinic(clinicId: string): Promise<AdminClinic> {
   return authenticatedRequest(`/admin/clinics/${encodeURIComponent(clinicId)}/publish`, {

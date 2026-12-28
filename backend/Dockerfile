@@ -27,5 +27,6 @@ RUN useradd --system --create-home --uid 10001 bookflow && apt-get update && apt
 USER bookflow
 COPY --from=build /workspace/target/release/bookflow-backend /usr/local/bin/bookflow-backend
 COPY --from=build /workspace/target/release/bookflow-admin /usr/local/bin/bookflow-admin
+COPY --from=build /workspace/target/release/bookflow-georef /usr/local/bin/bookflow-georef
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/bookflow-backend"]

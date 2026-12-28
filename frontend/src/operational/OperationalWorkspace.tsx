@@ -9,6 +9,7 @@ import {
   ServiceManagement,
 } from "./ManagementViews";
 import { ScheduleManagement } from "./ScheduleManagement";
+import { DirectoryProfileEditor } from "./DirectoryProfileEditor";
 import {
   AccountCreationForm,
   ProfessionalAccountManagement,
@@ -162,6 +163,11 @@ export function OperationalWorkspace({ onCatalogChanged }: { onCatalogChanged?: 
                     This workspace shows persisted operational data only; it does not fabricate
                     metrics.
                   </p>
+                  <DirectoryProfileEditor
+                    key={`${auth.userId}:${context.clinic.id}`}
+                    clinicId={context.clinic.id}
+                    canEdit={context.roles.includes("owner")}
+                  />
                 </section>
               )}
               {view === "professionals" && <ProfessionalManagement onChanged={onCatalogChanged} />}

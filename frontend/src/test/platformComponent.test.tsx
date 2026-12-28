@@ -11,14 +11,19 @@ const api = vi.hoisted(() => ({
   revokeClinicOwner: vi.fn(),
   getAdminClinic: vi.fn(),
   createAdminClinic: vi.fn(),
+  getDirectoryProfile: vi.fn(),
+  replaceDirectoryProfile: vi.fn(),
   publishAdminClinic: vi.fn(),
   unpublishAdminClinic: vi.fn(),
 }));
 const auth = vi.hoisted(() => ({ status: "authenticated", userId: "admin-1" }));
+const geography = vi.hoisted(() => ({ loadGeographicCatalog: vi.fn() }));
 vi.mock("../api/platformAdministration", () => api);
+vi.mock("../georef/catalog", () => geography);
 vi.mock("../auth/AuthProvider", () => ({ useAuth: () => ({ ...auth }) }));
 
 import { PlatformAdministration } from "../platform/PlatformAdministration";
+import { DirectoryProfileEditor } from "../operational/DirectoryProfileEditor";
 import { ApiError } from "../api/client";
 import type {
   AdminClinic,
@@ -33,6 +38,13 @@ function mount(onPublicationChanged?: (clinic: AdminClinic) => Promise<void> | v
   act(() =>
     root.render(createElement(PlatformAdministration, { ready: true, onPublicationChanged })),
   );
+  return { root, container };
+}
+function mountEditor(clinicId = "clinic-1", canEdit = true) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => root.render(createElement(DirectoryProfileEditor, { clinicId, canEdit })));
   return { root, container };
 }
 function deferred<T>() {
@@ -50,7 +62,45 @@ function rerender(root: ReturnType<typeof createRoot>) {
 function clinicCreationForm(container: ParentNode) {
   return container.querySelector("form.clinic-form") as HTMLFormElement;
 }
-function fillForm(container: HTMLElement) {
+async function openClinicCreation(container: HTMLElement) {
+  await act(async () => undefined);
+  const administration = container.querySelector('section[aria-label="Administración"]')!;
+  await act(async () => (administration.querySelector("button") as HTMLButtonElement).click());
+  await act(async () =>
+    (
+      Array.from(administration.querySelectorAll("button")).find(
+        (button) => button.textContent === "Nueva clínica",
+      ) as HTMLButtonElement
+    ).click(),
+  );
+  return clinicCreationForm(container);
+}
+async function chooseGeography(container: HTMLElement) {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+  await act(async () => {
+    const province = clinicCreationForm(container).querySelector("select") as HTMLSelectElement;
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(
+      province,
+      "06",
+    );
+    province.dispatchEvent(new Event("input", { bubbles: true }));
+    province.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => {
+    const locality = clinicCreationForm(container).querySelectorAll(
+      "select",
+    )[1] as HTMLSelectElement;
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(
+      locality,
+      "06049050",
+    );
+    locality.dispatchEvent(new Event("input", { bubbles: true }));
+    locality.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+async function fillForm(container: HTMLElement) {
   const values = ["Old clinic", "old-clinic", "UTC"];
   clinicCreationForm(container)
     .querySelectorAll("input")
@@ -62,6 +112,7 @@ function fillForm(container: HTMLElement) {
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.dispatchEvent(new Event("change", { bubbles: true }));
     });
+  await chooseGeography(container);
 }
 const clinic = {
   clinic_id: "clinic-1",
@@ -89,8 +140,23 @@ beforeEach(() => {
   api.revokeClinicOwner.mockResolvedValue(undefined);
   api.getAdminClinic.mockResolvedValue(clinic);
   api.createAdminClinic.mockResolvedValue(clinic);
+  api.getDirectoryProfile.mockResolvedValue(null);
+  api.replaceDirectoryProfile.mockResolvedValue(null);
   api.publishAdminClinic.mockResolvedValue({ ...clinic, publication_status: "published" });
   api.unpublishAdminClinic.mockResolvedValue(clinic);
+  geography.loadGeographicCatalog.mockResolvedValue({
+    provinces: [{ id: "06", name: "Buenos Aires" }],
+    localities: [
+      {
+        id: "06049050",
+        province_id: "06",
+        name: "La Plata",
+        department_id: "",
+        department_name: "",
+        category: "localidad",
+      },
+    ],
+  });
   window.confirm = vi.fn().mockReturnValue(true);
 });
 
@@ -136,21 +202,116 @@ test("clinic creation submits the exact DTO and displays draft", async () => {
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.dispatchEvent(new Event("change", { bubbles: true }));
     }
-    await act(async () =>
+    await chooseGeography(container);
+    await act(async () => {
       clinicCreationForm(container).dispatchEvent(
         new Event("submit", { bubbles: true, cancelable: true }),
-      ),
-    );
+      );
+      clinicCreationForm(container).dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      );
+    });
     expect(api.createAdminClinic).toHaveBeenCalledWith({
       name: "Nueva",
       slug: "nueva",
       timezone: "UTC",
+      province_id: "06",
+      locality_id: "06049050",
     });
     expect(api.createAdminClinic).toHaveBeenCalledTimes(1);
     const article = container.querySelector("article")!;
     expect(article.textContent).toContain("Nueva");
     expect(article.textContent).toContain("Borrador");
     expect(api.publishAdminClinic).not.toHaveBeenCalled();
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});
+
+test("creation geography controls block incomplete and inconsistent selection", async () => {
+  const { root, container } = mount();
+  try {
+    const form = await openClinicCreation(container);
+    const selects = form.querySelectorAll("select") as NodeListOf<HTMLSelectElement>;
+    expect(selects[1].disabled).toBe(true);
+    expect(form.querySelector("button[type=submit]")?.hasAttribute("disabled")).toBe(true);
+    await chooseGeography(container);
+    expect(selects[1].disabled).toBe(false);
+    expect(selects[1].value).toBe("06049050");
+    const province = selects[0];
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(province, "");
+    province.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(selects[1].value).toBe("");
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});
+
+test("catalog failure can retry and closing a pending form permits a fresh load", async () => {
+  const pending = deferred<{
+    provinces: { id: string; name: string }[];
+    localities: {
+      id: string;
+      province_id: string;
+      name: string;
+      department_id: string;
+      department_name: string;
+      category: string;
+    }[];
+  }>();
+  geography.loadGeographicCatalog
+    .mockReturnValueOnce(pending.promise)
+    .mockRejectedValueOnce(new Error("catalog unavailable"))
+    .mockResolvedValueOnce({
+      provinces: [{ id: "06", name: "Buenos Aires" }],
+      localities: [
+        {
+          id: "06049050",
+          province_id: "06",
+          name: "La Plata",
+          department_id: "",
+          department_name: "",
+          category: "localidad",
+        },
+      ],
+    });
+  const { root, container } = mount();
+  try {
+    const form = await openClinicCreation(container);
+    expect(form.querySelector("button[type=submit]")?.hasAttribute("disabled")).toBe(true);
+    const administration = container.querySelector('section[aria-label="Administración"]')!;
+    await act(async () =>
+      (
+        Array.from(administration.querySelectorAll("button")).find(
+          (button) => button.textContent === "Nueva clínica",
+        ) as HTMLButtonElement
+      ).click(),
+    );
+    await act(async () =>
+      (
+        Array.from(administration.querySelectorAll("button")).find(
+          (button) => button.textContent === "Nueva clínica",
+        ) as HTMLButtonElement
+      ).click(),
+    );
+    await act(async () => undefined);
+    expect(geography.loadGeographicCatalog).toHaveBeenCalledTimes(2);
+    expect(container.querySelector("form.clinic-form select option[value='06']")).toBeNull();
+    pending.resolve({
+      provinces: [{ id: "old", name: "Obsolete" }],
+      localities: [],
+    });
+    await act(async () => undefined);
+    expect(container.querySelector("form.clinic-form select option[value='old']")).toBeNull();
+    const retry = Array.from(administration.querySelectorAll("button")).find(
+      (button) => button.textContent === "Reintentar ubicaciones",
+    ) as HTMLButtonElement;
+    await act(async () => retry.click());
+    await act(async () => undefined);
+    expect(geography.loadGeographicCatalog).toHaveBeenCalledTimes(3);
+    expect(container.querySelector("form.clinic-form select option[value='06']")).not.toBeNull();
   } finally {
     root.unmount();
     container.remove();
@@ -169,10 +330,348 @@ test("successful_publication_refreshes_public_catalog", async () => {
     await act(async () => (administration.querySelector("li button") as HTMLButtonElement).click());
     await act(async () => undefined);
     await act(async () =>
-      (container.querySelector("article button:last-child") as HTMLButtonElement).click(),
+      (container.querySelector("article .publication-button") as HTMLButtonElement).click(),
     );
     expect(refresh).toHaveBeenCalledWith(published);
     expect(container.querySelector("article")?.textContent).toContain("Publicada");
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});
+
+test("directory profile editor reads and replaces the complete seven-key profile", async () => {
+  const profile = {
+    locality_id: "06049050",
+    province_id: "06",
+    province: "Buenos Aires",
+    locality: "La Plata",
+    address_line: "Calle 1",
+    postal_code: "1900",
+    public_phone: "+54 221 1",
+    public_email: "clinic@example.test",
+    website_url: "https://clinic.example.test",
+    short_description: "Descripción",
+    updated_at: "2026-01-01T00:00:00Z",
+  };
+  api.getDirectoryProfile.mockResolvedValueOnce(profile);
+  api.replaceDirectoryProfile.mockResolvedValueOnce(profile);
+  const { root, container } = mount();
+  try {
+    await act(async () => undefined);
+    const administration = container.querySelector('section[aria-label="Administración"]')!;
+    await act(async () => (administration.querySelector("button") as HTMLButtonElement).click());
+    await act(async () => (administration.querySelector("li button") as HTMLButtonElement).click());
+    await act(async () => undefined);
+    const editor = container.querySelector(".directory-profile-editor")!;
+    expect(api.getDirectoryProfile).toHaveBeenCalledWith("clinic-1");
+    await act(async () =>
+      (editor.querySelector("button[type=submit]") as HTMLButtonElement).click(),
+    );
+    expect(api.replaceDirectoryProfile).toHaveBeenCalledWith("clinic-1", {
+      locality_id: "06049050",
+      address_line: "Calle 1",
+      postal_code: "1900",
+      public_phone: "+54 221 1",
+      public_email: "clinic@example.test",
+      website_url: "https://clinic.example.test",
+      short_description: "Descripción",
+    });
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});
+
+test("failed directory profile loading prevents replacement", async () => {
+  api.getDirectoryProfile.mockRejectedValueOnce(new ApiError(500, "internal_error", "unavailable"));
+  const { root, container } = mount();
+  try {
+    await act(async () => undefined);
+    const administration = container.querySelector('section[aria-label="Administración"]')!;
+    await act(async () => (administration.querySelector("button") as HTMLButtonElement).click());
+    await act(async () => (administration.querySelector("li button") as HTMLButtonElement).click());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(
+      container.querySelector(".directory-profile-editor [role=alert]")?.textContent,
+    ).toContain("No se pudo cargar");
+    expect(container.querySelector(".directory-profile-editor form")).toBeNull();
+    expect(container.querySelector(".directory-profile-editor button[type=submit]")).toBeNull();
+    expect(api.replaceDirectoryProfile).not.toHaveBeenCalled();
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});
+
+test("obsolete profile GET cannot change the newly selected clinic editor", async () => {
+  const profileA = {
+    locality_id: "06049050",
+    province_id: "06",
+    province: "Buenos Aires",
+    locality: "A",
+    address_line: "A",
+    postal_code: null,
+    public_phone: null,
+    public_email: null,
+    website_url: null,
+    short_description: null,
+    updated_at: "2026-01-01T00:00:00Z",
+  };
+  const profileB = { ...profileA, locality: "B", address_line: "B" };
+  const pendingA = deferred<typeof profileA>();
+  api.getDirectoryProfile.mockReturnValueOnce(pendingA.promise).mockResolvedValueOnce(profileB);
+  const { root, container } = mountEditor("clinic-a");
+  try {
+    await act(async () =>
+      root.render(createElement(DirectoryProfileEditor, { clinicId: "clinic-b", canEdit: true })),
+    );
+    await act(async () => undefined);
+    pendingA.resolve(profileA);
+    await act(async () => undefined);
+    expect((container.querySelector("input") as HTMLInputElement).value).toBe("B");
+    expect((container.querySelectorAll("select")[0] as HTMLSelectElement).value).toBe("06");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});
+
+test("obsolete profile rejection cannot replace another clinic save state", async () => {
+  const profile = {
+    locality_id: "06049050",
+    province_id: "06",
+    province: "Buenos Aires",
+    locality: "Clinic",
+    address_line: "Address",
+    postal_code: null,
+    public_phone: null,
+    public_email: null,
+    website_url: null,
+    short_description: null,
+    updated_at: "2026-01-01T00:00:00Z",
+  };
+  const saveA = deferred<typeof profile>();
+  const saveB = deferred<typeof profile>();
+  api.getDirectoryProfile.mockResolvedValue(profile);
+  api.replaceDirectoryProfile.mockReturnValueOnce(saveA.promise).mockReturnValueOnce(saveB.promise);
+  const { root, container } = mountEditor("clinic-a");
+  try {
+    await act(async () => undefined);
+    await act(async () =>
+      (container.querySelector("button[type=submit]") as HTMLButtonElement).click(),
+    );
+    await act(async () =>
+      root.render(createElement(DirectoryProfileEditor, { clinicId: "clinic-b", canEdit: true })),
+    );
+    await act(async () => undefined);
+    await act(async () =>
+      (container.querySelector("button[type=submit]") as HTMLButtonElement).click(),
+    );
+    saveA.reject(new ApiError(500, "old_failure", "old"));
+    await act(async () => undefined);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect((container.querySelector("button[type=submit]") as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    saveB.resolve(profile);
+    await act(async () => undefined);
+    expect(container.textContent).toContain("Ubicación guardada correctamente.");
+    expect((container.querySelector("button[type=submit]") as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});
+
+test("null directory profile initializes with an exact geographic replacement", async () => {
+  api.getDirectoryProfile.mockResolvedValueOnce(null);
+  api.replaceDirectoryProfile.mockResolvedValueOnce(null);
+  const { root, container } = mountEditor();
+  try {
+    await act(async () => undefined);
+    const selects = container.querySelectorAll("select") as NodeListOf<HTMLSelectElement>;
+    await act(async () => {
+      selects[0].value = "06";
+      selects[0].dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      selects[1].value = "06049050";
+      selects[1].dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () =>
+      (container.querySelector("button[type=submit]") as HTMLButtonElement).click(),
+    );
+    expect(api.replaceDirectoryProfile).toHaveBeenCalledWith("clinic-1", {
+      locality_id: "06049050",
+      address_line: null,
+      postal_code: null,
+      public_phone: null,
+      public_email: null,
+      website_url: null,
+      short_description: null,
+    });
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});
+
+test("editor becomes unavailable when authorization is lost for the same clinic", async () => {
+  const pending = deferred<null>();
+  api.getDirectoryProfile.mockReturnValueOnce(pending.promise);
+  const { root, container } = mountEditor("clinic-1", true);
+  try {
+    await act(async () =>
+      root.render(createElement(DirectoryProfileEditor, { clinicId: "clinic-1", canEdit: false })),
+    );
+    pending.resolve(null);
+    await act(async () => undefined);
+    expect(container.querySelector(".directory-profile-editor")).toBeNull();
+    expect(api.replaceDirectoryProfile).not.toHaveBeenCalled();
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});
+
+test("directory profile save is synchronously deduplicated", async () => {
+  const profile = {
+    locality_id: "06049050",
+    province_id: "06",
+    province: "Buenos Aires",
+    locality: "La Plata",
+    address_line: "Calle 1",
+    postal_code: "1900",
+    public_phone: "+54 221 1",
+    public_email: "clinic@example.test",
+    website_url: "https://clinic.example.test",
+    short_description: "Descripción",
+    updated_at: "2026-01-01T00:00:00Z",
+  };
+  const pending = deferred<typeof profile>();
+  api.getDirectoryProfile.mockResolvedValueOnce(profile);
+  api.replaceDirectoryProfile.mockReturnValueOnce(pending.promise);
+  const { root, container } = mountEditor();
+  try {
+    await act(async () => undefined);
+    const submit = container.querySelector("button[type=submit]") as HTMLButtonElement;
+    await act(async () => {
+      submit.click();
+      submit.click();
+    });
+    expect(api.replaceDirectoryProfile).toHaveBeenCalledTimes(1);
+    pending.resolve(profile);
+    await act(async () => undefined);
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});
+
+test("obsolete profile save response cannot update a newly selected clinic", async () => {
+  const first = {
+    locality_id: "06049050",
+    province_id: "06",
+    province: "Buenos Aires",
+    locality: "La Plata",
+    address_line: "Clinic A",
+    postal_code: "1900",
+    public_phone: null,
+    public_email: null,
+    website_url: null,
+    short_description: null,
+    updated_at: "2026-01-01T00:00:00Z",
+  };
+  const second = { ...first, address_line: "Clinic B" };
+  const pendingSave = deferred<typeof first>();
+  api.getDirectoryProfile.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+  api.replaceDirectoryProfile.mockReturnValueOnce(pendingSave.promise);
+  const { root, container } = mountEditor("clinic-1");
+  try {
+    await act(async () => undefined);
+    await act(async () =>
+      (container.querySelector("button[type=submit]") as HTMLButtonElement).click(),
+    );
+    await act(async () =>
+      root.render(createElement(DirectoryProfileEditor, { clinicId: "clinic-2", canEdit: true })),
+    );
+    await act(async () => undefined);
+    pendingSave.resolve({ ...first, address_line: "Stale A" });
+    await act(async () => undefined);
+    expect((container.querySelector("input") as HTMLInputElement).value).toBe("Clinic B");
+    expect(container.textContent).not.toContain("Ubicación guardada correctamente.");
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});
+
+test("retained retired locality can be replaced by an available locality without losing profile fields", async () => {
+  const retired = {
+    locality_id: "06049050",
+    province_id: "06",
+    province: "Buenos Aires",
+    locality: "Retired locality",
+    address_line: "Calle 1",
+    postal_code: "1900",
+    public_phone: "+54 221 1",
+    public_email: "clinic@example.test",
+    website_url: "https://clinic.example.test",
+    short_description: "Descripción",
+    updated_at: "2026-01-01T00:00:00Z",
+  };
+  api.getDirectoryProfile.mockResolvedValueOnce(retired);
+  api.replaceDirectoryProfile.mockResolvedValueOnce({
+    ...retired,
+    locality_id: "06049051",
+    locality: "Available locality",
+  });
+  geography.loadGeographicCatalog.mockResolvedValueOnce({
+    provinces: [{ id: "06", name: "Buenos Aires" }],
+    localities: [
+      {
+        id: "06049051",
+        province_id: "06",
+        name: "Available locality",
+        department_id: "",
+        department_name: "",
+        category: "localidad",
+      },
+    ],
+  });
+  const { root, container } = mount();
+  try {
+    await act(async () => undefined);
+    const administration = container.querySelector('section[aria-label="Administración"]')!;
+    await act(async () => (administration.querySelector("button") as HTMLButtonElement).click());
+    await act(async () => (administration.querySelector("li button") as HTMLButtonElement).click());
+    await act(async () => undefined);
+    const editor = container.querySelector(".directory-profile-editor")!;
+    expect(editor.textContent).toContain("Retired locality (conservada)");
+    const locality = editor.querySelectorAll("select")[1] as HTMLSelectElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(
+        locality,
+        "06049051",
+      );
+      locality.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () =>
+      (editor.querySelector("button[type=submit]") as HTMLButtonElement).click(),
+    );
+    expect(api.replaceDirectoryProfile).toHaveBeenCalledWith("clinic-1", {
+      locality_id: "06049051",
+      address_line: "Calle 1",
+      postal_code: "1900",
+      public_phone: "+54 221 1",
+      public_email: "clinic@example.test",
+      website_url: "https://clinic.example.test",
+      short_description: "Descripción",
+    });
   } finally {
     root.unmount();
     container.remove();
@@ -194,7 +693,7 @@ test("successful_unpublication_removes_clinic_from_public_catalog", async () => 
     await act(async () => (administration.querySelector("li button") as HTMLButtonElement).click());
     await act(async () => undefined);
     await act(async () =>
-      (container.querySelector("article button:last-child") as HTMLButtonElement).click(),
+      (container.querySelector("article .publication-button") as HTMLButtonElement).click(),
     );
     expect(refresh).toHaveBeenCalledWith(draft);
     expect(container.querySelector("article")?.textContent).toContain("Borrador");
@@ -229,12 +728,13 @@ test("rejected_clinic_creation_displays_validation_feedback_and_preserves_fields
         input.dispatchEvent(new Event("input", { bubbles: true }));
         input.dispatchEvent(new Event("change", { bubbles: true }));
       });
+    await chooseGeography(container);
     await act(async () =>
       clinicCreationForm(administration).dispatchEvent(
         new Event("submit", { bubbles: true, cancelable: true }),
       ),
     );
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain("zona horaria IANA");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("provincia/localidad");
     expect(
       Array.from(clinicCreationForm(administration).querySelectorAll("input")).map(
         (input) => input.value,
@@ -266,7 +766,7 @@ test("stale_publication_response_cannot_modify_new_session", async () => {
   await act(async () => (container.querySelector("li button") as HTMLButtonElement).click());
   await act(async () => undefined);
   await act(async () =>
-    (container.querySelector("article button:last-child") as HTMLButtonElement).click(),
+    (container.querySelector("article .publication-button") as HTMLButtonElement).click(),
   );
   expect(api.publishAdminClinic).toHaveBeenCalledWith("clinic-1");
   auth.userId = "admin-2";
@@ -301,7 +801,7 @@ test("publication_completion_does_not_reopen_switched_clinic", async () => {
     await act(async () => (clinicButtons[0] as HTMLButtonElement).click());
     await act(async () => undefined);
     await act(async () =>
-      (container.querySelector("article button:last-child") as HTMLButtonElement).click(),
+      (container.querySelector("article .publication-button") as HTMLButtonElement).click(),
     );
     await act(async () => (clinicButtons[1] as HTMLButtonElement).click());
     await act(async () => undefined);
@@ -338,7 +838,7 @@ test("stale_creation_failure_cannot_revoke_new_session_authority", async () => {
           ) as HTMLButtonElement
         ).click(),
       );
-      fillForm(container);
+      await fillForm(container);
       await act(async () =>
         clinicCreationForm(container).dispatchEvent(
           new Event("submit", { bubbles: true, cancelable: true }),
@@ -610,7 +1110,9 @@ test("clinic_publication_requires_confirmation_and_uses_persisted_response", asy
     expect(api.publishAdminClinic).toHaveBeenNthCalledWith(1, "clinic-1");
     await act(async () => undefined);
     expect(article().textContent).toContain("Borrador");
-    expect(container.textContent).toContain("La clínica necesita un Owner activo para publicarse.");
+    expect(container.textContent).toContain(
+      "la clínica necesita un Owner activo y una localidad geográfica disponible",
+    );
 
     await act(async () =>
       (

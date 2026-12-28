@@ -46,7 +46,7 @@ pub struct CatalogState {
 #[path = "georef_admission_acceptance.rs"]
 mod acceptance;
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct LocalityInventory {
     pub available_by_province: std::collections::BTreeMap<String, HashSet<String>>,
     pub retired_ids: HashSet<String>,

@@ -296,6 +296,68 @@ button:disabled {
   color: #fff;
   background: #1769aa;
 }
+.directory-primary-button,
+.directory-filters-section button[type="submit"]:hover:not(:disabled) {
+  color: #fff;
+  background: #17669c;
+}
+.directory-primary-button:hover:not(:disabled),
+.directory-filters-section button[type="submit"]:hover:not(:disabled) {
+  color: #fff;
+  background: #183b56;
+}
+.directory-filters-section {
+  background: #f1f5f9;
+}
+.directory-filters-section h2,
+.directory-filters-section h3 {
+  color: #183b56;
+}
+.directory-filters-section form {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1.3fr) minmax(10rem, 1fr) minmax(10rem, 1fr);
+  gap: 0.75rem 1rem;
+  align-items: end;
+}
+.directory-field {
+  min-width: 0;
+  display: grid;
+  gap: 0.35rem;
+}
+.directory-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  grid-column: 1 / -1;
+}
+.directory-field label {
+  color: #64748b;
+  font-weight: 650;
+}
+.directory-filters-section form input,
+.directory-filters-section form select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid #dce3eb;
+  border-radius: 0.45rem;
+  padding: 0.55rem 0.65rem;
+  background: #fff;
+}
+.directory-filters-section form button {
+  min-width: 0;
+}
+.directory-filters-section form button[type="submit"] {
+  color: #fff;
+  background: #17669c;
+}
+.directory-filters-section form button[type="submit"],
+.directory-filters-section form button[type="button"] {
+  justify-self: start;
+}
+.directory-filters-section form > p {
+  grid-column: 1 / -1;
+}
 .nav-button {
   margin-bottom: 1rem;
 }
@@ -407,8 +469,14 @@ button:disabled {
 }
 .catalog-count {
   margin-top: 0;
-  color: #52657d;
+  color: #64748b;
   font-weight: 650;
+}
+.catalog-order {
+  margin-left: 1rem;
+  color: #64748b;
+  font-size: 0.9rem;
+  font-weight: 500;
 }
 .clinic-card-list {
   display: grid;
@@ -420,9 +488,9 @@ button:disabled {
   justify-content: space-between;
   gap: 1rem;
   padding: 1rem;
-  border: 1px solid #b8d2ee;
+  border: 1px solid #dce3eb;
   border-radius: 0.6rem;
-  background: #f8fbff;
+  background: #ffffff;
 }
 .clinic-card.selected {
   border-color: #1769aa;
@@ -503,6 +571,15 @@ code {
   }
   .clinic-card button {
     width: 100%;
+  }
+  .directory-filters-section form {
+    grid-template-columns: 1fr;
+  }
+  .directory-actions {
+    width: 100%;
+  }
+  .directory-actions button {
+    flex: 1 1 10rem;
   }
   .operational-header,
   .operational-clinic-summary {

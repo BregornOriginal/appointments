@@ -247,7 +247,7 @@ impl DirectoryProfileReplaceRequest {
             website_url,
             short_description,
         } = self;
-        let locality_id = required_nullable(locality_id)?;
+        let locality_id = Some(required_nullable(locality_id)?.ok_or(())?);
         let address_line = required_nullable(address_line)?;
         let postal_code = required_nullable(postal_code)?;
         let public_phone = required_nullable(public_phone)?;
@@ -849,6 +849,8 @@ struct CreatePlatformClinicRequest {
     name: String,
     slug: String,
     timezone: String,
+    province_id: String,
+    locality_id: String,
 }
 
 fn platform_clinic_response(clinic: crate::clinic::Clinic) -> PlatformClinicResponse {
@@ -910,7 +912,14 @@ async fn platform_create_clinic(
         ))
     })?;
     service
-        .create_clinic(actor, &request.name, &request.slug, &request.timezone)
+        .create_clinic(
+            actor,
+            &request.name,
+            &request.slug,
+            &request.timezone,
+            &request.province_id,
+            &request.locality_id,
+        )
         .await
         .map(platform_clinic_response)
         .map(|value| (StatusCode::CREATED, Json(value)))
@@ -2505,14 +2514,12 @@ mod directory_profile_contract_tests {
     }"#;
 
     #[test]
-    fn accepts_all_seven_fields_and_explicit_nulls() {
+    fn accepts_all_seven_fields_and_rejects_null_locality() {
         let request: DirectoryProfileReplaceRequest = serde_json::from_str(ALL_FIELDS).unwrap();
         assert!(request.into_parts().is_ok());
         let nulls = r#"{"locality_id":null,"address_line":null,"postal_code":null,"public_phone":null,"public_email":null,"website_url":null,"short_description":null}"#;
         let request: DirectoryProfileReplaceRequest = serde_json::from_str(nulls).unwrap();
-        let (locality, fields) = request.into_parts().unwrap();
-        assert!(locality.is_none());
-        assert_eq!(fields, crate::geographic::DirectoryProfileFields::default());
+        assert!(request.into_parts().is_err());
     }
 
     #[test]
@@ -2557,6 +2564,24 @@ mod directory_profile_contract_tests {
                 serde_json::from_str::<DirectoryProfileReplaceRequest>(&body).is_err(),
                 "invalid body case {index} was accepted: {body}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod platform_clinic_geography_contract_tests {
+    use super::CreatePlatformClinicRequest;
+
+    #[test]
+    fn creation_requires_non_null_geography_fields() {
+        let valid = r#"{"name":"Clinic","slug":"clinic","timezone":"UTC","province_id":"06","locality_id":"06049050"}"#;
+        assert!(serde_json::from_str::<CreatePlatformClinicRequest>(valid).is_ok());
+        for body in [
+            r#"{"name":"Clinic","slug":"clinic","timezone":"UTC"}"#,
+            r#"{"name":"Clinic","slug":"clinic","timezone":"UTC","province_id":null,"locality_id":"06049050"}"#,
+            r#"{"name":"Clinic","slug":"clinic","timezone":"UTC","province_id":"06","locality_id":null}"#,
+        ] {
+            assert!(serde_json::from_str::<CreatePlatformClinicRequest>(body).is_err());
         }
     }
 }

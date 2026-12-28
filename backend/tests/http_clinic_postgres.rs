@@ -1003,7 +1003,7 @@ async fn directory_profile_put_owner_creates_profile() {
 }
 
 #[tokio::test]
-async fn directory_profile_put_owner_replaces_clears_and_preserves_noop_state() {
+async fn directory_profile_put_owner_replaces_rejects_clear_and_preserves_noop_state() {
     let f = fixture().await;
     sqlx::query("INSERT INTO georef_snapshots(snapshot_id,schema_version,admission_sequence,provinces_sha256,localities_sha256) VALUES ('t004-life',1,1,$1,$2)")
         .bind("5".repeat(64))
@@ -1119,19 +1119,8 @@ async fn directory_profile_put_owner_replaces_clears_and_preserves_noop_state() 
         clear.clone(),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, Value::Null);
-    let clear_audit: (Value, Value) = sqlx::query_as(
-        "SELECT previous_state, resulting_state FROM clinic_operational_audit WHERE operation='clinic_directory_profile_replace' ORDER BY occurred_at, id OFFSET 2 LIMIT 1",
-    )
-    .fetch_one(&f.db.pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        clear_audit.0["contact_changes"],
-        json!(["public_email", "public_phone"])
-    );
-    assert_eq!(clear_audit.1, Value::Null);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_request");
     assert_eq!(
         put(
             app(&f.db.pool),
@@ -1141,7 +1130,7 @@ async fn directory_profile_put_owner_replaces_clears_and_preserves_noop_state() 
         )
         .await
         .0,
-        StatusCode::OK
+        StatusCode::BAD_REQUEST
     );
     let audit_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM clinic_operational_audit WHERE operation='clinic_directory_profile_replace'",
@@ -1149,7 +1138,15 @@ async fn directory_profile_put_owner_replaces_clears_and_preserves_noop_state() 
     .fetch_one(&f.db.pool)
     .await
     .unwrap();
-    assert_eq!(audit_count, 3);
+    assert_eq!(audit_count, 2);
+    let after_rejection: Value = sqlx::query_scalar(
+        "SELECT to_jsonb(p) FROM clinic_directory_profiles p WHERE clinic_id=$1",
+    )
+    .bind(f.clinic)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(after_rejection, before_noop.0);
     cleanup(f.db).await;
 }
 
@@ -1158,7 +1155,7 @@ async fn directory_profile_put_authorization_and_validation_are_scoped() {
     let f = fixture().await;
     let path = format!("/api/v1/management/clinics/{}/directory-profile", f.clinic);
     let empty = json!({
-        "locality_id":null, "address_line":null, "postal_code":null,
+        "locality_id":"unknown-locality", "address_line":null, "postal_code":null,
         "public_phone":null, "public_email":null, "website_url":null,
         "short_description":null
     });
@@ -1277,6 +1274,44 @@ async fn directory_profile_put_authorization_and_validation_are_scoped() {
 }
 
 #[tokio::test]
+async fn directory_profile_retains_retired_locality_but_rejects_new_retired_assignment() {
+    let f = fixture().await;
+    seed_directory_profile(&f.db.pool, f.clinic, "retained-retired", "07001001").await;
+    sqlx::query("INSERT INTO geographic_localities(id,province_id,name,category,source,last_seen_snapshot_id) VALUES('07001002','07','Other','Localidad simple','retained-retired','retained-retired')").execute(&f.db.pool).await.unwrap();
+    sqlx::query("INSERT INTO georef_snapshots(snapshot_id,schema_version,admission_sequence,provinces_sha256,localities_sha256) VALUES('retirement-next',1,2,repeat('c',64),repeat('d',64))").execute(&f.db.pool).await.unwrap();
+    sqlx::query("UPDATE geographic_localities SET available=FALSE,retired_in_snapshot_id='retirement-next' WHERE id IN ('07001001','07001002')").execute(&f.db.pool).await.unwrap();
+    let path = format!("/api/v1/management/clinics/{}/directory-profile", f.clinic);
+    let subject = format!("subject-0-{}", f.owner);
+    let retained = json!({"locality_id":"07001001","address_line":"Changed","postal_code":"5000","public_phone":"+54 351 555-0100","public_email":"initial@example.test","website_url":"https://initial.example.test","short_description":"Initial profile"});
+    let (status, body) = put(app(&f.db.pool), &path, &subject, retained.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["address_line"], "Changed");
+    let rejected = json!({"locality_id":"07001002","address_line":"Rejected","postal_code":"5000","public_phone":"+54 351 555-0100","public_email":"initial@example.test","website_url":"https://initial.example.test","short_description":"Initial profile"});
+    let (status, body) = put(app(&f.db.pool), &path, &subject, rejected).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_request");
+    let current: (String, String) = sqlx::query_as(
+        "SELECT locality_id,address_line FROM clinic_directory_profiles WHERE clinic_id=$1",
+    )
+    .bind(f.clinic)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(current, ("07001001".into(), "Changed".into()));
+    sqlx::query("UPDATE clinics SET publication_status='published' WHERE id=$1")
+        .bind(f.clinic)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let mut cleared = retained;
+    cleared["locality_id"] = Value::Null;
+    let (status, body) = put(app(&f.db.pool), &path, &subject, cleared).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_request");
+    cleanup(f.db).await;
+}
+
+#[tokio::test]
 async fn directory_profile_put_global_admin_cross_clinic_and_revocation() {
     let f = fixture().await;
     sqlx::query("INSERT INTO georef_snapshots(snapshot_id,schema_version,admission_sequence,provinces_sha256,localities_sha256) VALUES ('t004-global',1,1,$1,$2)")
@@ -1385,8 +1420,8 @@ async fn directory_profile_put_global_admin_cross_clinic_and_revocation() {
         clear_payload.clone(),
     )
     .await;
-    assert_eq!(clear_status, StatusCode::OK);
-    assert_eq!(clear_body, Value::Null);
+    assert_eq!(clear_status, StatusCode::BAD_REQUEST);
+    assert_eq!(clear_body["error"]["code"], "invalid_request");
     let (repeat_status, repeat_body) = put(
         app_with_platform(&f.db.pool),
         &path,
@@ -1394,8 +1429,8 @@ async fn directory_profile_put_global_admin_cross_clinic_and_revocation() {
         clear_payload,
     )
     .await;
-    assert_eq!(repeat_status, StatusCode::OK);
-    assert_eq!(repeat_body, Value::Null);
+    assert_eq!(repeat_status, StatusCode::BAD_REQUEST);
+    assert_eq!(repeat_body["error"]["code"], "invalid_request");
     sqlx::query(
         "UPDATE global_administrators SET status='inactive', revoked_at=now() WHERE user_id=$1",
     )
@@ -1408,7 +1443,7 @@ async fn directory_profile_put_global_admin_cross_clinic_and_revocation() {
         &path,
         &format!("subject-6-{}", f.no_membership),
         json!({
-            "locality_id":null, "address_line":null, "postal_code":null,
+            "locality_id":"07001001", "address_line":null, "postal_code":null,
             "public_phone":null, "public_email":null, "website_url":null,
             "short_description":null
         }),
@@ -1876,11 +1911,7 @@ async fn directory_profile_put_rejects_strict_dto_shapes_at_route_boundary() {
 #[tokio::test]
 async fn directory_profile_put_existing_profile_write_failure_preserves_state() {
     let f = fixture().await;
-    sqlx::query("INSERT INTO clinic_directory_profiles(clinic_id,address_line,public_email) VALUES ($1,'Before','before@example.test')")
-        .bind(f.clinic)
-        .execute(&f.db.pool)
-        .await
-        .unwrap();
+    seed_directory_profile(&f.db.pool, f.clinic, "profile-write-failure", "07001001").await;
     let before_profile: Value = sqlx::query_scalar(
         "SELECT to_jsonb(p) FROM clinic_directory_profiles p WHERE clinic_id=$1",
     )
@@ -1907,7 +1938,7 @@ async fn directory_profile_put_existing_profile_write_failure_preserves_state() 
         &format!("/api/v1/management/clinics/{}/directory-profile", f.clinic),
         &format!("subject-0-{}", f.owner),
         json!({
-            "locality_id":null, "address_line":"After", "postal_code":null,
+            "locality_id":"07001001", "address_line":"After", "postal_code":null,
             "public_phone":null, "public_email":"after@example.test",
             "website_url":null, "short_description":null
         }),
@@ -1936,6 +1967,7 @@ async fn directory_profile_put_existing_profile_write_failure_preserves_state() 
 #[tokio::test]
 async fn directory_profile_put_profile_persistence_failure_is_internal() {
     let f = fixture().await;
+    seed_directory_profile(&f.db.pool, f.clinic, "profile-table-failure", "07001001").await;
     sqlx::query("DROP TABLE clinic_directory_profiles CASCADE")
         .execute(&f.db.pool)
         .await
@@ -1945,7 +1977,7 @@ async fn directory_profile_put_profile_persistence_failure_is_internal() {
         &format!("/api/v1/management/clinics/{}/directory-profile", f.clinic),
         &format!("subject-0-{}", f.owner),
         json!({
-            "locality_id":null, "address_line":null, "postal_code":null,
+            "locality_id":"07001001", "address_line":null, "postal_code":null,
             "public_phone":null, "public_email":null, "website_url":null,
             "short_description":null
         }),
@@ -1966,7 +1998,7 @@ async fn directory_profile_put_invisible_and_missing_clinics_share_safe_not_foun
         Uuid::new_v4()
     );
     let payload = json!({
-        "locality_id":null, "address_line":null, "postal_code":null,
+        "locality_id":"unknown-locality", "address_line":null, "postal_code":null,
         "public_phone":null, "public_email":null, "website_url":null,
         "short_description":null
     });

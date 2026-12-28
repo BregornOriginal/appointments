@@ -45,13 +45,13 @@ paths:
     get: {operationId: platformMe, responses: {$ref: '#/components/responses/SourceDerived200'}}
   /api/v1/admin/clinics:
     get: {operationId: platformClinics, responses: {$ref: '#/components/responses/SourceDerived200'}}
-    post: {operationId: platformCreateClinic, requestBody: {$ref: '#/components/requestBodies/SourceDerivedJson'}, responses: {'201': {$ref: '#/components/responses/SourceDerived201'}}}
+    post: {operationId: platformCreateClinic, requestBody: {$ref: '#/components/requestBodies/PlatformClinicCreate'}, responses: {'201': {$ref: '#/components/responses/SourceDerived201'}, '400': {$ref: '#/components/responses/Error'}}}
   /api/v1/admin/clinics/{clinic_id}:
     get: {operationId: platformClinicDetail, parameters: [{$ref: '#/components/parameters/ClinicId'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
   /api/v1/admin/clinics/{clinic_id}/publish:
-    post: {operationId: publishClinic, parameters: [{$ref: '#/components/parameters/ClinicId'}], responses: {'204': {$ref: '#/components/responses/NoContent'}}}
+    post: {operationId: publishClinic, parameters: [{$ref: '#/components/parameters/ClinicId'}], responses: {'200': {$ref: '#/components/responses/PlatformClinic'}, '409': {$ref: '#/components/responses/Error'}}}
   /api/v1/admin/clinics/{clinic_id}/unpublish:
-    post: {operationId: unpublishClinic, parameters: [{$ref: '#/components/parameters/ClinicId'}], responses: {'204': {$ref: '#/components/responses/NoContent'}}}
+    post: {operationId: unpublishClinic, parameters: [{$ref: '#/components/parameters/ClinicId'}], responses: {'200': {$ref: '#/components/responses/PlatformClinic'}}}
   /api/v1/admin/clinics/{clinic_id}/owners:
     get: {operationId: listOwners, parameters: [{$ref: '#/components/parameters/ClinicId'}], responses: {$ref: '#/components/responses/SourceDerived200'}}
   /api/v1/admin/clinics/{clinic_id}/owners/{user_id}:
@@ -115,14 +115,18 @@ components:
     SourceDerivedJson: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SourceDerivedObject'}}}}
     CreateAppointment: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CreateAppointmentRequest'}}}}
     DirectoryProfile: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DirectoryProfileReplaceRequest'}}}}
+    PlatformClinicCreate: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PlatformClinicCreateRequest'}}}}
   responses:
     SourceDerived200: {description: Successful response; exact private DTO shape is source-derived.}
     SourceDerived201: {description: Created response; exact private DTO shape is source-derived.}
+    PlatformClinic: {description: Successful clinic publication or unpublication; includes the current clinic state., content: {application/json: {schema: {$ref: '#/components/schemas/PlatformClinicResponse'}}}}
     NoContent: {description: Successful mutation with no response body.}
     Error: {description: BookFlow error response, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
     Health: {type: object, required: [status], properties: {status: {type: string, const: ok}}}
     SourceDerivedObject: {type: object, additionalProperties: true, description: Exact fields require verification from the private handler DTO.}
     CreateAppointmentRequest: {type: object, additionalProperties: false, required: [clinic_id, professional_id, service_id, starts_at], properties: {clinic_id: {type: string, format: uuid}, professional_id: {type: string, format: uuid}, service_id: {type: string, format: uuid}, starts_at: {type: string, format: date-time}}}
-    DirectoryProfileReplaceRequest: {type: object, additionalProperties: false, required: [locality_id, address_line, postal_code, public_phone, public_email, website_url, short_description], properties: {locality_id: {type: [string, 'null']}, address_line: {type: [string, 'null']}, postal_code: {type: [string, 'null']}, public_phone: {type: [string, 'null']}, public_email: {type: [string, 'null']}, website_url: {type: [string, 'null']}, short_description: {type: [string, 'null']}}}
+    PlatformClinicCreateRequest: {type: object, additionalProperties: false, required: [name, slug, timezone, province_id, locality_id], properties: {name: {type: string}, slug: {type: string}, timezone: {type: string}, province_id: {type: string}, locality_id: {type: string}}}
+    PlatformClinicResponse: {type: object, additionalProperties: false, required: [clinic_id, name, slug, timezone, publication_status, created_at], properties: {clinic_id: {type: string, format: uuid}, name: {type: string}, slug: {type: string}, timezone: {type: string}, publication_status: {type: string, enum: [draft, published]}, created_at: {type: string, format: date-time}}}
+    DirectoryProfileReplaceRequest: {type: object, additionalProperties: false, required: [locality_id, address_line, postal_code, public_phone, public_email, website_url, short_description], properties: {locality_id: {type: string}, address_line: {type: [string, 'null']}, postal_code: {type: [string, 'null']}, public_phone: {type: [string, 'null']}, public_email: {type: [string, 'null']}, website_url: {type: [string, 'null']}, short_description: {type: [string, 'null']}}}
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}

@@ -23,14 +23,17 @@ The following operations are registered in `http.rs`. Handler names are the impl
 | `GET, POST /api/v1/appointments` | `list_appointments`, `create_appointment` | Authenticated patient identity | `200`/`201`; list is patient-scoped, create derives patient and computes `ends_at`. |
 | `GET /api/v1/clinics`, `GET /api/v1/clinics/{slug}` | `list_clinics`, `get_clinic` | Public | `200`; published clinic/directory reads. |
 | `GET /api/v1/clinics/{slug}/availability` | `get_availability` | Public | `200`; validated professional/service/date availability query. |
-| `GET, PUT /api/v1/management/clinics/{clinic_id}/directory-profile` | `get_management_directory_profile`, `put_management_directory_profile` | Clinic-authorized actor | `200`; PUT replaces all seven required nullable fields and audits the change. |
+| `GET, PUT /api/v1/management/clinics/{clinic_id}/directory-profile` | `get_management_directory_profile`, `put_management_directory_profile` | Clinic-authorized actor | `200`; PUT requires all seven keys, with non-null `locality_id` and six nullable fields, and audits the change. Invalid geography returns `400 invalid_request`. A previously assigned retired locality may be retained for unrelated edits. |
 | `GET /api/v1/me/memberships` | `list_my_memberships` | Authenticated identity | `200`; no mutation. |
 | `GET /api/v1/management/clinics/{clinic_id}` | `get_management_clinic` | Clinic-authorized actor | `200`; no mutation. |
 | `GET /api/v1/management/clinics/{clinic_id}/memberships` | `list_management_memberships` | Clinic-authorized actor | `200`; no mutation. |
 | `PUT /api/v1/management/clinics/{clinic_id}/memberships/{user_id}` | `put_management_membership` | Membership administrator | `200`; changes membership and audits it. |
 | `GET /api/v1/admin/me`, `GET /api/v1/admin/clinics`, `GET /api/v1/admin/clinics/{clinic_id}` | `platform_me`, `platform_clinics`, `platform_clinic_detail` | Global authority | `200`; administrative reads. |
-| `POST /api/v1/admin/clinics` | `platform_create_clinic` | Global authority | `201`; creates clinic. |
-| `POST /api/v1/admin/clinics/{clinic_id}/publish`, `/unpublish` | `platform_publish_clinic`, `platform_unpublish_clinic` | Global authority | `204`; changes publication state and audits it. |
+| `POST /api/v1/admin/clinics` | `platform_create_clinic` | Global authority | `201`; creates a draft clinic and its directory profile atomically. Requires `name`, `slug`, `timezone`, `province_id`, and `locality_id`; the selected locality must be available and belong to the province. Invalid geography returns `400 invalid_request`. |
+
+Clinic publication requires an active owner and an associated available locality. Missing or retired geography returns `409 state_conflict` without publishing. Existing published clinics are not automatically unpublished when their locality retires. Legacy clinics without locality require explicit authorized assignment; these application-path checks do not enforce completeness against arbitrary SQL writes.
+Creation records the existing global `clinic_create` audit and an initial clinic `clinic_directory_profile_replace` audit in the same transaction. The latter has no previous profile state and records the selected locality and derived province in its resulting state.
+| `POST /api/v1/admin/clinics/{clinic_id}/publish`, `/unpublish` | `platform_publish_clinic`, `platform_unpublish_clinic` | Global authority | `200`; returns the complete clinic object `{clinic_id, name, slug, timezone, publication_status, created_at}` and audits state changes. Repeating either operation is idempotent and returns the same `200` clinic response without a duplicate lifecycle audit. |
 | `GET /api/v1/admin/clinics/{clinic_id}/owners` | `platform_owners` | Global authority | `200`; owner read. |
 | `PUT, DELETE /api/v1/admin/clinics/{clinic_id}/owners/{user_id}` | `platform_assign_owner`, `platform_revoke_owner` | Global authority | `204`; changes ownership and audits it. |
 | `GET /api/v1/admin/users/eligible-owners` | `platform_eligible_owners` | Global authority | `200`; eligible-user read. |

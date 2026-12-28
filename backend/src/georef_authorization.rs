@@ -16,6 +16,40 @@ use uuid::Uuid;
 
 use crate::georef_transaction::CandidateIdentity;
 
+/// Production academic authorization input. It cannot represent an official
+/// acquisition or be constructed from caller-supplied provenance fields.
+pub struct LocalAcademicAuthorization {
+    candidate: CandidateIdentity,
+    evidence_id: String,
+    target: String,
+}
+
+impl LocalAcademicAuthorization {
+    pub(crate) fn from_verified_evidence(
+        evidence: &crate::georef_academic_evidence::ApprovedAcademicBaselineEvidence,
+    ) -> Self {
+        Self {
+            candidate: CandidateIdentity::from_candidate(evidence.candidate()),
+            evidence_id: format!(
+                "{}:{}",
+                evidence.approval_reference(),
+                crate::georef_academic_evidence::MANIFEST_SHA256
+            ),
+            target: evidence.target().to_owned(),
+        }
+    }
+
+    pub fn candidate(&self) -> &CandidateIdentity {
+        &self.candidate
+    }
+    pub fn evidence_id(&self) -> &str {
+        &self.evidence_id
+    }
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+}
+
 #[cfg(test)]
 const PROPOSED_CAPABILITY_LIFETIME: Duration = Duration::from_secs(5 * 60);
 

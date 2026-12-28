@@ -20,6 +20,21 @@
       "protocolMapper": "oidc-audience-mapper",
       "config": {"included.custom.audience": "bookflow-api", "access.token.claim": "true", "id.token.claim": "false"}
     }]
+  }, {
+    "clientId": "bookflow-georef-cli",
+    "publicClient": true,
+    "protocol": "openid-connect",
+    "standardFlowEnabled": true,
+    "directAccessGrantsEnabled": false,
+    "redirectUris": ["http://127.0.0.1:18082/callback"],
+    "webOrigins": [],
+    "attributes": {"pkce.code.challenge.method": "S256"},
+    "protocolMappers": [{
+      "name": "bookflow-api-audience",
+      "protocol": "openid-connect",
+      "protocolMapper": "oidc-audience-mapper",
+      "config": {"included.custom.audience": "bookflow-api", "access.token.claim": "true", "id.token.claim": "false"}
+    }]
   }],
   "components": {
     "org.keycloak.userprofile.UserProfileProvider": [{

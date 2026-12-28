@@ -329,68 +329,74 @@ where
             .ok_or_else(|| {
                 AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
             })?;
-        if token.len() > 8192 {
-            return Err(AuthRejection::unauthorized(
-                "invalid_credentials",
-                "Credentials are invalid",
-            ));
-        }
-        let header = jsonwebtoken::decode_header(token).map_err(|_| {
-            AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
-        })?;
-        if header.alg != Algorithm::RS256 {
-            return Err(AuthRejection::unauthorized(
-                "invalid_credentials",
-                "Credentials are invalid",
-            ));
-        }
-        let kid = header.kid.ok_or_else(|| {
-            AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
-        })?;
-        let key = if let Some(key) = config.keys.get(&kid) {
-            key.clone()
-        } else if let Some(provider) = config.provider.as_ref() {
-            provider.keys(&kid).await.map_err(|error| match error {
-                ProviderKeyError::UnknownKid => {
-                    AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
-                }
-                ProviderKeyError::Unavailable | ProviderKeyError::InvalidProvider => {
-                    AuthRejection {
-                        status: StatusCode::SERVICE_UNAVAILABLE,
-                        code: "authentication_unavailable",
-                        message: "Authentication provider is unavailable",
-                    }
-                }
-            })?
-        } else {
-            return Err(AuthRejection::unauthorized(
-                "invalid_credentials",
-                "Credentials are invalid",
-            ));
-        };
-        let mut validation = Validation::new(Algorithm::RS256);
-        validation.leeway = 30;
-        validation.iss = Some(std::collections::HashSet::from([config.issuer.clone()]));
-        validation.aud = Some(std::collections::HashSet::from([config.audience.clone()]));
-        let token = decode::<Claims>(token, &key, &validation).map_err(|_| {
-            AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
-        })?;
-        if token.claims.typ != "Bearer" {
-            return Err(AuthRejection::unauthorized(
-                "invalid_credentials",
-                "Credentials are invalid",
-            ));
-        }
-        let issuer = IdentityIssuer::try_from(token.claims.iss.as_str()).map_err(|_| {
-            AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
-        })?;
-        let subject = IdentitySubject::try_from(token.claims.sub.as_str()).map_err(|_| {
-            AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
-        })?;
-        Ok(Self {
-            external: ExternalIdentity::new(issuer, subject),
-        })
+        validate_access_token(token, &config).await
     }
+}
+
+/// Shared HTTP/CLI access-token policy; callers receive only the resolved external identity.
+pub async fn validate_access_token(
+    token: &str,
+    config: &AuthConfig,
+) -> Result<AuthenticatedIdentity, AuthRejection> {
+    if token.len() > 8192 {
+        return Err(AuthRejection::unauthorized(
+            "invalid_credentials",
+            "Credentials are invalid",
+        ));
+    }
+    let header = jsonwebtoken::decode_header(token).map_err(|_| {
+        AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
+    })?;
+    if header.alg != Algorithm::RS256 {
+        return Err(AuthRejection::unauthorized(
+            "invalid_credentials",
+            "Credentials are invalid",
+        ));
+    }
+    let kid = header.kid.ok_or_else(|| {
+        AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
+    })?;
+    let key = if let Some(key) = config.keys.get(&kid) {
+        key.clone()
+    } else if let Some(provider) = config.provider.as_ref() {
+        provider.keys(&kid).await.map_err(|error| match error {
+            ProviderKeyError::UnknownKid => {
+                AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
+            }
+            ProviderKeyError::Unavailable | ProviderKeyError::InvalidProvider => AuthRejection {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "authentication_unavailable",
+                message: "Authentication provider is unavailable",
+            },
+        })?
+    } else {
+        return Err(AuthRejection::unauthorized(
+            "invalid_credentials",
+            "Credentials are invalid",
+        ));
+    };
+    let mut validation = Validation::new(Algorithm::RS256);
+    validation.leeway = 30;
+    validation.iss = Some(std::collections::HashSet::from([config.issuer.clone()]));
+    validation.aud = Some(std::collections::HashSet::from([config.audience.clone()]));
+    let token = decode::<Claims>(token, &key, &validation).map_err(|_| {
+        AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
+    })?;
+    if token.claims.typ != "Bearer" {
+        return Err(AuthRejection::unauthorized(
+            "invalid_credentials",
+            "Credentials are invalid",
+        ));
+    }
+    let issuer = IdentityIssuer::try_from(token.claims.iss.as_str()).map_err(|_| {
+        AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
+    })?;
+    let subject = IdentitySubject::try_from(token.claims.sub.as_str()).map_err(|_| {
+        AuthRejection::unauthorized("invalid_credentials", "Credentials are invalid")
+    })?;
+    Ok(AuthenticatedIdentity {
+        external: ExternalIdentity::new(issuer, subject),
+    })
 }
 
 #[cfg(test)]

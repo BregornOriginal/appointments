@@ -312,6 +312,8 @@ impl PlatformAdministrationService {
         name: &str,
         slug: &str,
         timezone: &str,
+        province_id: &str,
+        locality_id: &str,
     ) -> Result<Clinic, PlatformAdministrationError> {
         let name = ClinicName::try_from(name)
             .map_err(|e| PlatformAdministrationError::Validation(e.to_string()))?;
@@ -320,10 +322,29 @@ impl PlatformAdministrationService {
         let timezone = ClinicTimezone::try_from(timezone)
             .map_err(|e| PlatformAdministrationError::Validation(e.to_string()))?;
         let mut tx = self.authorized(actor).await?;
+        sqlx::query("SELECT singleton FROM georef_catalog_state WHERE singleton=TRUE FOR SHARE")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(map_sql)?;
+        let valid: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM geographic_localities l JOIN geographic_provinces p ON p.id=l.province_id WHERE l.id=$1 AND p.id=$2 AND l.available=TRUE)")
+            .bind(locality_id).bind(province_id).fetch_one(&mut *tx).await.map_err(map_sql)?;
+        if !valid || province_id.trim().is_empty() || locality_id.trim().is_empty() {
+            return Err(PlatformAdministrationError::Validation(
+                "invalid geographic selection".into(),
+            ));
+        }
         let id = ClinicId::new(Uuid::new_v4());
         let row = sqlx::query("INSERT INTO clinics(id,name,slug,timezone,publication_status) VALUES ($1,$2,$3,$4,'draft') RETURNING id,name,slug,timezone,publication_status::text,created_at")
             .bind(id.as_uuid()).bind(name.as_str()).bind(slug.as_str()).bind(timezone.as_str()).fetch_one(&mut *tx).await.map_err(map_sql)?;
         let clinic = clinic_from_row(&row)?;
+        sqlx::query(
+            "INSERT INTO clinic_directory_profiles (clinic_id, locality_id) VALUES ($1,$2)",
+        )
+        .bind(id.as_uuid())
+        .bind(locality_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sql)?;
         insert_audit(
             &mut tx,
             actor,
@@ -334,6 +355,10 @@ impl PlatformAdministrationService {
             clinic_state(&clinic),
         )
         .await?;
+        sqlx::query("INSERT INTO clinic_operational_audit (actor_user_id, clinic_id, operation, target_type, target_id, previous_state, resulting_state) VALUES ($1,$2,'clinic_directory_profile_replace'::clinic_operational_audit_operation,'clinic_directory_profile',$2,NULL,$3)")
+            .bind(actor.as_uuid()).bind(id.as_uuid())
+            .bind(serde_json::json!({"locality_id":locality_id,"province_id":province_id,"address_line":null,"postal_code":null,"website_url":null,"short_description":null,"contact_changes":[]}))
+            .execute(&mut *tx).await.map_err(map_sql)?;
         tx.commit().await.map_err(map_sql)?;
         Ok(clinic)
     }
@@ -395,6 +420,19 @@ impl PlatformAdministrationService {
             if owners == 0 {
                 return Err(PlatformAdministrationError::BusinessConflict(
                     "publication requires an active owner".into(),
+                ));
+            }
+            sqlx::query(
+                "SELECT singleton FROM georef_catalog_state WHERE singleton=TRUE FOR SHARE",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(map_sql)?;
+            let geography_valid: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM clinic_directory_profiles p JOIN geographic_localities l ON l.id=p.locality_id WHERE p.clinic_id=$1 AND l.available=TRUE)")
+                .bind(clinic_id.as_uuid()).fetch_one(&mut *tx).await.map_err(map_sql)?;
+            if !geography_valid {
+                return Err(PlatformAdministrationError::BusinessConflict(
+                    "publication requires an available locality".into(),
                 ));
             }
             clinic.publish();

@@ -178,11 +178,21 @@ impl AppointmentRepository for PostgresAppointmentRepository {
             if !is_global_admin && !is_owner {
                 return Err(DomainError::Forbidden);
             }
+            if locality_id.is_none() {
+                return Err(DomainError::InvalidRequest);
+            }
+            sqlx::query(
+                "SELECT singleton FROM georef_catalog_state WHERE singleton=TRUE FOR SHARE",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| DomainError::Internal)?;
 
             let locality = match locality_id.as_deref() {
                 Some(value) => {
-                    let row = sqlx::query("SELECT l.id, l.province_id, p.name AS province_name, l.name AS locality_name FROM geographic_localities l JOIN geographic_provinces p ON p.id=l.province_id WHERE l.id=$1 AND l.available=TRUE")
+                    let row = sqlx::query("SELECT l.id, l.province_id, p.name AS province_name, l.name AS locality_name FROM geographic_localities l JOIN geographic_provinces p ON p.id=l.province_id WHERE l.id=$1 AND (l.available=TRUE OR l.id=(SELECT locality_id FROM clinic_directory_profiles WHERE clinic_id=$2))")
                         .bind(value)
+                        .bind(clinic_id)
                         .fetch_optional(&mut *tx)
                         .await
                         .map_err(|_| DomainError::Internal)?
