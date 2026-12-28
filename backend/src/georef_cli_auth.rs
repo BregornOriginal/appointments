@@ -1,17 +1,11 @@
 //! Restricted local CLI browser login. Tokens and PKCE material remain in memory.
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Router,
     extract::{Query, State},
     http::StatusCode,
-    routing::{get, post},
+    routing::get,
 };
 use serde::Deserialize;
 use sha2::Digest;
@@ -231,6 +225,10 @@ pub async fn authenticate(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::routing::post;
+
     use super::*;
     #[test]
     fn pkce_material_is_random_and_url_safe() {

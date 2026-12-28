@@ -10,6 +10,7 @@ use crate::georef_validation::{
 
 pub const APPROVAL_REFERENCE: &str = "M7-R-D04";
 pub const OPERATION: &str = "local_academic_provision";
+pub(crate) const ACADEMIC_ADMISSION_SOURCE: &str = "local_academic_baseline";
 pub const MANIFEST_SHA256: &str =
     "fd32bf1cb377447e66992934b1c2deae1e965c83ff5ac4095183e63b8d51e581";
 
@@ -45,6 +46,10 @@ impl ApprovedAcademicBaselineEvidence {
     }
     pub fn evidence_class(&self) -> &'static str {
         "approved_academic_baseline"
+    }
+
+    pub(crate) fn admission_source(&self) -> &'static str {
+        ACADEMIC_ADMISSION_SOURCE
     }
 }
 

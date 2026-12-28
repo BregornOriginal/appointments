@@ -17,17 +17,21 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Postgres, Row, pool::PoolConnection};
 
 use crate::geographic::{GeographicLocality, GeographicProvince, LocalityId, ProvinceId};
+use crate::georef_academic_evidence::ApprovedAcademicBaselineEvidence;
 use crate::georef_admission::{AcceptedSnapshot, CatalogState, LocalityInventory};
 use crate::georef_authorization::DispatchPermit;
 use crate::georef_lifecycle::{
     LifecycleOperation, PersistedCatalog, PersistedLocality, PersistedProvince,
 };
+use crate::georef_provisioning_persistence::{
+    self, ConsumedAttempt, LocalTarget, ProvisioningError, ValidatedAttemptContext,
+};
 use crate::georef_transaction::{
-    AdmissionResult, BeginResult, CandidateIdentity, CommitResult, ConnectionDisposition,
-    GeographicLocalityState, GeographicProvinceState, GeographicState, LockedPersistedState,
-    ObservedSnapshot, ReconciliationFailure, ReconciliationObservation, SqlState, TechnicalDriver,
-    TechnicalFailure, TransactionBoundary, TransactionCause, TransactionError, TransactionPhase,
-    UncertainCommitEvidence,
+    AcademicSuccessOutcome, AdmissionResult, BeginResult, CandidateIdentity, CommitResult,
+    ConnectionDisposition, GeographicLocalityState, GeographicProvinceState, GeographicState,
+    LockedPersistedState, ObservedSnapshot, ReconciliationFailure, ReconciliationObservation,
+    SqlState, TechnicalDriver, TechnicalFailure, TransactionBoundary, TransactionCause,
+    TransactionError, TransactionPhase, UncertainCommitEvidence,
 };
 
 // Stable, application-owned advisory-lock key. It is intentionally not derived
@@ -77,6 +81,17 @@ impl SqlxExecutionBoundary {
     ) -> Result<AdmissionResult, TransactionError> {
         TransactionBoundary::new(self.driver.expect("single-use boundary consumed once"))
             .admit(candidate, permit)
+            .await
+    }
+
+    pub(crate) async fn admit_academic_once(
+        self,
+        consumed: ConsumedAttempt,
+        evidence: &ApprovedAcademicBaselineEvidence,
+        target: &LocalTarget,
+    ) -> Result<AdmissionResult, TransactionError> {
+        TransactionBoundary::new(self.driver.expect("single-use boundary consumed once"))
+            .admit_academic(evidence.candidate(), consumed, evidence, target)
             .await
     }
 
@@ -168,6 +183,17 @@ impl SqlxTechnicalDriver {
             sqlstate,
             detail: error.to_string(),
         }
+    }
+
+    fn provisioning_failure(phase: TransactionPhase, error: ProvisioningError) -> TechnicalFailure {
+        let cause = match &error {
+            ProvisioningError::Unavailable
+            | ProvisioningError::Forbidden
+            | ProvisioningError::Target => TransactionCause::AuthorizationMismatch,
+            ProvisioningError::Witness => TransactionCause::InvalidPersistedState,
+            ProvisioningError::Database => TransactionCause::DatabaseFailure,
+        };
+        Self::failure(phase, cause, error.to_string())
     }
 
     async fn bounded<T, F>(
@@ -289,6 +315,60 @@ impl TechnicalDriver for SqlxTechnicalDriver {
         )
         .await
         .map(|_| ())
+    }
+    async fn lock_academic_attempt(
+        &mut self,
+        consumed: &ConsumedAttempt,
+        evidence: &ApprovedAcademicBaselineEvidence,
+        target: &LocalTarget,
+        deadline: Instant,
+    ) -> Result<ValidatedAttemptContext, TechnicalFailure> {
+        let phase = TransactionPhase::AcademicAttemptLock;
+        let connection = self.connection_mut(phase)?;
+        match tokio::time::timeout_at(
+            tokio::time::Instant::from_std(deadline),
+            georef_provisioning_persistence::validate_consumed_attempt(
+                connection,
+                consumed,
+                &CandidateIdentity::from_candidate(evidence.candidate()),
+                target,
+                evidence,
+            ),
+        )
+        .await
+        {
+            Ok(Ok(context)) => Ok(context),
+            Ok(Err(error)) => Err(Self::provisioning_failure(phase, error)),
+            Err(_) => Err(Self::failure(
+                phase,
+                TransactionCause::ApplicationDeadline,
+                "academic attempt lock or validation exceeded application deadline",
+            )),
+        }
+    }
+
+    async fn persist_academic_outcome(
+        &mut self,
+        context: &ValidatedAttemptContext,
+        outcome: AcademicSuccessOutcome,
+        deadline: Instant,
+    ) -> Result<(), TechnicalFailure> {
+        let phase = TransactionPhase::AcademicOutcomePersistence;
+        let connection = self.connection_mut(phase)?;
+        match tokio::time::timeout_at(
+            tokio::time::Instant::from_std(deadline),
+            georef_provisioning_persistence::persist_academic_outcome(connection, context, outcome),
+        )
+        .await
+        {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(Self::provisioning_failure(phase, error)),
+            Err(_) => Err(Self::failure(
+                phase,
+                TransactionCause::ApplicationDeadline,
+                "academic outcome persistence exceeded application deadline",
+            )),
+        }
     }
     async fn singleton_row_lock(&mut self, deadline: Instant) -> Result<(), TechnicalFailure> {
         let connection = self.connection_mut(TransactionPhase::SingletonRowLock)?;

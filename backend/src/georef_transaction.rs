@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 
 use crate::geographic::GeographicProvince;
+use crate::georef_academic_evidence::ApprovedAcademicBaselineEvidence;
 use crate::georef_admission::{
     AdmissionDecision, AdmissionRejection, CatalogState, LocalityInventory,
 };
@@ -17,7 +18,34 @@ use crate::georef_lifecycle::{
     LifecycleCounters, LifecycleOperation, LifecyclePlan, LifecyclePlanningError, PersistedCatalog,
     PersistedStateError,
 };
+use crate::georef_provisioning_persistence::{
+    ConsumedAttempt, LocalTarget, ValidatedAttemptContext,
+};
 use crate::georef_validation::ValidatedCandidate;
+
+pub(crate) enum AdmissionAuthority<'a> {
+    Official(Box<crate::georef_authorization::DispatchPermit>),
+    LocalAcademic {
+        consumed: ConsumedAttempt,
+        evidence: &'a ApprovedAcademicBaselineEvidence,
+        target: &'a LocalTarget,
+    },
+}
+
+impl AdmissionAuthority<'_> {
+    fn source(&self) -> &str {
+        match self {
+            Self::Official(permit) => permit.source(),
+            Self::LocalAcademic { evidence, .. } => evidence.admission_source(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcademicSuccessOutcome {
+    Committed,
+    NoOp,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CandidateIdentity {
@@ -184,6 +212,7 @@ pub enum TransactionPhase {
     Begin,
     TransactionSettings,
     AdvisoryLock,
+    AcademicAttemptLock,
     SingletonRowLock,
     PersistedStateLoad,
     AdmissionValidation,
@@ -194,6 +223,7 @@ pub enum TransactionPhase {
     ProvincePersistence,
     LocalityPersistence,
     Activation,
+    AcademicOutcomePersistence,
     CommitDispatch,
     Rollback,
     ConnectionDisposal,
@@ -792,6 +822,33 @@ pub trait TechnicalDriver {
     async fn set_transaction_settings(&mut self, deadline: Instant)
     -> Result<(), TechnicalFailure>;
     async fn advisory_lock(&mut self, deadline: Instant) -> Result<(), TechnicalFailure>;
+    async fn lock_academic_attempt(
+        &mut self,
+        _consumed: &ConsumedAttempt,
+        _evidence: &ApprovedAcademicBaselineEvidence,
+        _target: &LocalTarget,
+        _deadline: Instant,
+    ) -> Result<ValidatedAttemptContext, TechnicalFailure> {
+        Err(TechnicalFailure {
+            cause: TransactionCause::ImplementationPending,
+            phase: TransactionPhase::AcademicAttemptLock,
+            sqlstate: None,
+            detail: "academic attempt locking is unavailable for this driver".into(),
+        })
+    }
+    async fn persist_academic_outcome(
+        &mut self,
+        _context: &ValidatedAttemptContext,
+        _outcome: AcademicSuccessOutcome,
+        _deadline: Instant,
+    ) -> Result<(), TechnicalFailure> {
+        Err(TechnicalFailure {
+            cause: TransactionCause::ImplementationPending,
+            phase: TransactionPhase::AcademicOutcomePersistence,
+            sqlstate: None,
+            detail: "academic outcome persistence is unavailable for this driver".into(),
+        })
+    }
     async fn singleton_row_lock(&mut self, deadline: Instant) -> Result<(), TechnicalFailure>;
     async fn load_persisted_state(
         &mut self,
@@ -875,12 +932,40 @@ impl<D: TechnicalDriver> TransactionBoundary<D> {
         candidate: &ValidatedCandidate,
         permit: crate::georef_authorization::DispatchPermit,
     ) -> Result<AdmissionResult, TransactionError> {
+        self.admit_internal(candidate, AdmissionAuthority::Official(Box::new(permit)))
+            .await
+    }
+
+    pub(crate) async fn admit_academic(
+        &mut self,
+        candidate: &ValidatedCandidate,
+        consumed: ConsumedAttempt,
+        evidence: &ApprovedAcademicBaselineEvidence,
+        target: &LocalTarget,
+    ) -> Result<AdmissionResult, TransactionError> {
+        self.admit_internal(
+            candidate,
+            AdmissionAuthority::LocalAcademic {
+                consumed,
+                evidence,
+                target,
+            },
+        )
+        .await
+    }
+
+    async fn admit_internal(
+        &mut self,
+        candidate: &ValidatedCandidate,
+        authority: AdmissionAuthority<'_>,
+    ) -> Result<AdmissionResult, TransactionError> {
         let mut budget = TransactionBudget::start(self.driver.now().await);
         self.lifecycle = TransactionLifecycleState::NoConnection;
         self.driver.record_phase(TransactionPhase::CandidateBinding);
         self.checkpoint(&mut budget, TransactionPhase::CandidateBinding)
             .await?;
-        if !permit.binds_candidate(candidate) {
+        if matches!(&authority, AdmissionAuthority::Official(permit) if !permit.binds_candidate(candidate))
+        {
             return Err(self
                 .error(
                     TransactionCause::AuthorizationMismatch,
@@ -891,7 +976,7 @@ impl<D: TechnicalDriver> TransactionBoundary<D> {
                 )
                 .await);
         }
-        if permit.source().trim().is_empty() {
+        if authority.source().trim().is_empty() {
             return Err(self
                 .error(
                     TransactionCause::MissingAuthorizedSource,
@@ -954,6 +1039,27 @@ impl<D: TechnicalDriver> TransactionBoundary<D> {
         if let Err(failure) = self.driver.advisory_lock(budget.application_deadline).await {
             return Err(self.technical_error(failure, &mut budget).await);
         }
+        let academic_context = if let AdmissionAuthority::LocalAcademic {
+            consumed,
+            evidence,
+            target,
+        } = &authority
+        {
+            self.driver
+                .record_phase(TransactionPhase::AcademicAttemptLock);
+            self.checkpoint(&mut budget, TransactionPhase::AcademicAttemptLock)
+                .await?;
+            match self
+                .driver
+                .lock_academic_attempt(consumed, evidence, target, budget.application_deadline)
+                .await
+            {
+                Ok(context) => Some(context),
+                Err(failure) => return Err(self.technical_error(failure, &mut budget).await),
+            }
+        } else {
+            None
+        };
         self.driver.record_phase(TransactionPhase::SingletonRowLock);
         self.checkpoint(&mut budget, TransactionPhase::SingletonRowLock)
             .await?;
@@ -976,7 +1082,40 @@ impl<D: TechnicalDriver> TransactionBoundary<D> {
             Ok(state) => state,
             Err(failure) => return Err(self.technical_error(failure, &mut budget).await),
         };
-        let authorization = permit.authorization();
+        if let Some(context) = &academic_context {
+            if !context.witness().matches_pre_state(&state) {
+                return Err(self
+                    .error(
+                        TransactionCause::InvalidPersistedState,
+                        TransactionPhase::PersistedStateLoad,
+                        TransactionOutcome::RolledBack,
+                        None,
+                        Some(&mut budget),
+                    )
+                    .await);
+            }
+        }
+        let authorization = match &authority {
+            AdmissionAuthority::Official(permit) => permit.authorization(),
+            AdmissionAuthority::LocalAcademic { .. } => crate::georef_admission::Authorization {
+                snapshot_id: candidate.manifest().snapshot_id.clone(),
+                schema_version: candidate.manifest().schema_version,
+                provinces_sha256: candidate
+                    .manifest()
+                    .normalized_sha256
+                    .provinces_json
+                    .clone(),
+                localities_sha256: candidate
+                    .manifest()
+                    .normalized_sha256
+                    .localities_json
+                    .clone(),
+                expected_active_snapshot_id: academic_context
+                    .as_ref()
+                    .and_then(|context| context.witness().expected_active_snapshot_id())
+                    .map(str::to_owned),
+            },
+        };
         self.driver
             .record_phase(TransactionPhase::AdmissionValidation);
         let decision =
@@ -992,6 +1131,19 @@ impl<D: TechnicalDriver> TransactionBoundary<D> {
                         .await);
                 }
             };
+        if let Some(context) = &academic_context {
+            if context.exact_active_noop() != matches!(decision, AdmissionDecision::NoOp) {
+                return Err(self
+                    .error(
+                        TransactionCause::AuthorizationMismatch,
+                        TransactionPhase::AdmissionValidation,
+                        TransactionOutcome::RolledBack,
+                        None,
+                        Some(&mut budget),
+                    )
+                    .await);
+            }
+        }
         self.driver
             .record_phase(TransactionPhase::LifecycleValidation);
         let plan =
@@ -1002,7 +1154,13 @@ impl<D: TechnicalDriver> TransactionBoundary<D> {
         self.driver.record_phase(TransactionPhase::SourceValidation);
         if matches!(decision, AdmissionDecision::NoOp) {
             return self
-                .finish_noop(candidate, state, &permit, &mut budget)
+                .finish_noop(
+                    candidate,
+                    state,
+                    &authority,
+                    academic_context.as_ref(),
+                    &mut budget,
+                )
                 .await;
         }
         self.driver
@@ -1050,7 +1208,7 @@ impl<D: TechnicalDriver> TransactionBoundary<D> {
                     index,
                     &candidate.manifest().snapshot_id,
                     province,
-                    permit.source(),
+                    authority.source(),
                     budget.application_deadline,
                 )
                 .await
@@ -1068,7 +1226,7 @@ impl<D: TechnicalDriver> TransactionBoundary<D> {
                 .persist_locality(
                     index,
                     operation,
-                    permit.source(),
+                    authority.source(),
                     budget.application_deadline,
                 )
                 .await
@@ -1090,6 +1248,66 @@ impl<D: TechnicalDriver> TransactionBoundary<D> {
             .await
         {
             return Err(self.technical_error(failure, &mut budget).await);
+        }
+        if let Some(context) = &academic_context {
+            let expected_inventory =
+                crate::georef_lifecycle::expected_inventory_after_plan(&plan, state.persisted());
+            let expected_geography = expected_geographic_state_after_plan(
+                candidate,
+                state.persisted(),
+                &plan,
+                authority.source(),
+            );
+            if !context
+                .witness()
+                .matches_expected_post_state(&expected_inventory, &expected_geography)
+            {
+                return Err(self
+                    .error(
+                        TransactionCause::InvalidPersistedState,
+                        TransactionPhase::AcademicOutcomePersistence,
+                        TransactionOutcome::RolledBack,
+                        None,
+                        Some(&mut budget),
+                    )
+                    .await);
+            }
+            let actual = match self
+                .driver
+                .load_persisted_state(budget.application_deadline)
+                .await
+            {
+                Ok(state) => state,
+                Err(failure) => return Err(self.technical_error(failure, &mut budget).await),
+            };
+            if actual.catalog.active_snapshot_id()
+                != Some(candidate.manifest().snapshot_id.as_str())
+                || actual.max_admission_sequence != Some(sequence)
+                || actual.catalog.inventory() != &expected_inventory
+                || actual.geographic_state() != &expected_geography
+                || !context.witness().matches_actual_post_state(&actual)
+            {
+                return Err(self
+                    .error(
+                        TransactionCause::InvalidPersistedState,
+                        TransactionPhase::AcademicOutcomePersistence,
+                        TransactionOutcome::RolledBack,
+                        None,
+                        Some(&mut budget),
+                    )
+                    .await);
+            }
+            if let Err(failure) = self
+                .driver
+                .persist_academic_outcome(
+                    context,
+                    AcademicSuccessOutcome::Committed,
+                    budget.application_deadline,
+                )
+                .await
+            {
+                return Err(self.technical_error(failure, &mut budget).await);
+            }
         }
         self.driver.record_phase(TransactionPhase::CommitDispatch);
         self.checkpoint(&mut budget, TransactionPhase::CommitDispatch)
@@ -1118,14 +1336,15 @@ impl<D: TechnicalDriver> TransactionBoundary<D> {
                     candidate,
                     state.persisted(),
                     &plan,
-                    permit.source(),
+                    authority.source(),
                 );
                 let pre_attempt_geographic_state = state.geographic_state().clone();
                 Err(self
                     .uncertain_error(
                         candidate,
                         state,
-                        &permit,
+                        &authority,
+                        academic_context.as_ref(),
                         expected_post_admission_inventory,
                         pre_attempt_geographic_state,
                         expected_post_admission_geographic_state,
@@ -1142,9 +1361,40 @@ impl<D: TechnicalDriver> TransactionBoundary<D> {
         &mut self,
         candidate: &ValidatedCandidate,
         state: LockedPersistedState,
-        permit: &crate::georef_authorization::DispatchPermit,
+        authority: &AdmissionAuthority<'_>,
+        academic_context: Option<&ValidatedAttemptContext>,
         budget: &mut TransactionBudget,
     ) -> Result<AdmissionResult, TransactionError> {
+        if let Some(context) = academic_context {
+            if !context.exact_active_noop()
+                || !context.witness().matches_pre_state(&state)
+                || !context.witness().matches_expected_post_state(
+                    state.catalog.inventory(),
+                    state.geographic_state(),
+                )
+            {
+                return Err(self
+                    .error(
+                        TransactionCause::InvalidPersistedState,
+                        TransactionPhase::AcademicOutcomePersistence,
+                        TransactionOutcome::RolledBack,
+                        None,
+                        Some(budget),
+                    )
+                    .await);
+            }
+            if let Err(failure) = self
+                .driver
+                .persist_academic_outcome(
+                    context,
+                    AcademicSuccessOutcome::NoOp,
+                    budget.application_deadline,
+                )
+                .await
+            {
+                return Err(self.technical_error(failure, budget).await);
+            }
+        }
         self.driver.record_phase(TransactionPhase::CommitDispatch);
         self.checkpoint(budget, TransactionPhase::CommitDispatch)
             .await?;
@@ -1171,7 +1421,8 @@ impl<D: TechnicalDriver> TransactionBoundary<D> {
                     .uncertain_error(
                         candidate,
                         state,
-                        permit,
+                        authority,
+                        academic_context,
                         expected_post_admission_inventory,
                         geographic_state.clone(),
                         geographic_state,
@@ -1345,17 +1596,33 @@ impl<D: TechnicalDriver> TransactionBoundary<D> {
         &mut self,
         candidate: &ValidatedCandidate,
         state: LockedPersistedState,
-        permit: &crate::georef_authorization::DispatchPermit,
+        authority: &AdmissionAuthority<'_>,
+        academic_context: Option<&ValidatedAttemptContext>,
         expected_post_admission_inventory: LocalityInventory,
         pre_attempt_geographic_state: GeographicState,
         expected_post_admission_geographic_state: GeographicState,
         primary_failure: Option<TechnicalFailure>,
         budget: &mut TransactionBudget,
     ) -> TransactionError {
+        let (capability_id, evidence_id, attempt_id) = match (authority, academic_context) {
+            (AdmissionAuthority::Official(permit), _) => (
+                permit.capability_id().as_str().to_owned(),
+                permit.evidence_id().to_owned(),
+                permit.attempt_id().to_owned(),
+            ),
+            (AdmissionAuthority::LocalAcademic { .. }, Some(context)) => (
+                context.capability_id().to_string(),
+                context.evidence_id().to_owned(),
+                context.attempt_id().to_string(),
+            ),
+            (AdmissionAuthority::LocalAcademic { .. }, None) => {
+                unreachable!("academic commit requires validated context")
+            }
+        };
         let evidence = UncertainCommitEvidence {
-            capability_id: permit.capability_id().as_str().to_owned(),
-            evidence_id: permit.evidence_id().to_owned(),
-            attempt_id: permit.attempt_id().to_owned(),
+            capability_id,
+            evidence_id,
+            attempt_id,
             candidate_identity: CandidateIdentity::from_candidate(candidate),
             pre_attempt_active_snapshot_id: state.catalog.active_snapshot_id().map(str::to_owned),
             pre_attempt_max_sequence: state.max_admission_sequence,
