@@ -1,5 +1,11 @@
 //! Restricted local CLI browser login. Tokens and PKCE material remain in memory.
-use std::{sync::{Arc, atomic::{AtomicUsize, Ordering}}, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use axum::{
     Router,
@@ -269,24 +275,30 @@ mod tests {
         let token_requests = Arc::new(AtomicUsize::new(0));
         let redirect_requests = Arc::new(AtomicUsize::new(0));
         let app = Router::new()
-            .route("/token", post({
-                let token_requests = Arc::clone(&token_requests);
-                move || async move {
-                    token_requests.fetch_add(1, Ordering::SeqCst);
-                    (
-                        StatusCode::TEMPORARY_REDIRECT,
-                        [(axum::http::header::LOCATION, "/evil")],
-                        "redirect",
-                    )
-                }
-            }))
-            .route("/evil", post({
-                let redirect_requests = Arc::clone(&redirect_requests);
-                move || async move {
-                    redirect_requests.fetch_add(1, Ordering::SeqCst);
-                    StatusCode::OK
-                }
-            }));
+            .route(
+                "/token",
+                post({
+                    let token_requests = Arc::clone(&token_requests);
+                    move || async move {
+                        token_requests.fetch_add(1, Ordering::SeqCst);
+                        (
+                            StatusCode::TEMPORARY_REDIRECT,
+                            [(axum::http::header::LOCATION, "/evil")],
+                            "redirect",
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/evil",
+                post({
+                    let redirect_requests = Arc::clone(&redirect_requests);
+                    move || async move {
+                        redirect_requests.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::OK
+                    }
+                }),
+            );
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
@@ -298,7 +310,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(token_requests.load(Ordering::SeqCst), 1);
-        assert_eq!(response.status().as_u16(), StatusCode::TEMPORARY_REDIRECT.as_u16());
+        assert_eq!(
+            response.status().as_u16(),
+            StatusCode::TEMPORARY_REDIRECT.as_u16()
+        );
         assert_eq!(redirect_requests.load(Ordering::SeqCst), 0);
         server.abort();
         let _ = server.await;

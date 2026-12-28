@@ -262,9 +262,15 @@ pub(crate) struct ValidatedAttemptContext {
     exact_active_noop: bool,
 }
 impl ValidatedAttemptContext {
-    pub(crate) fn attempt_id(&self) -> Uuid { self.attempt_id }
-    pub(crate) fn witness(&self) -> &StateWitness { &self.witness }
-    pub(crate) fn exact_active_noop(&self) -> bool { self.exact_active_noop }
+    pub(crate) fn attempt_id(&self) -> Uuid {
+        self.attempt_id
+    }
+    pub(crate) fn witness(&self) -> &StateWitness {
+        &self.witness
+    }
+    pub(crate) fn exact_active_noop(&self) -> bool {
+        self.exact_active_noop
+    }
 }
 
 /// Loads and validates a consumed attempt on the caller-owned T-007 connection.
@@ -279,36 +285,113 @@ pub(crate) async fn validate_consumed_attempt(
     let row = sqlx::query("SELECT capability_id,actor_user_id,operation,environment,target_descriptor,evidence_class,approval_reference,snapshot_id,schema_version,manifest_sha256,provinces_sha256,localities_sha256,province_count,locality_count,witness_version,pre_state,expected_post_state,exact_active_noop,state FROM georef_provisioning_attempts WHERE attempt_id=$1 FOR UPDATE")
         .bind(consumed.attempt_id).fetch_optional(&mut *connection).await.map_err(|_| ProvisioningError::Database)?
         .ok_or(ProvisioningError::Unavailable)?;
-    let state: String = row.try_get("state").map_err(|_| ProvisioningError::Database)?;
-    if state != "consumed" { return Err(ProvisioningError::Unavailable); }
-    let capability_id: Uuid = row.try_get("capability_id").map_err(|_| ProvisioningError::Database)?;
-    if capability_id != consumed.capability_id { return Err(ProvisioningError::Unavailable); }
-    let actor_id: Uuid = row.try_get("actor_user_id").map_err(|_| ProvisioningError::Database)?;
-    if actor_id != consumed.actor.as_uuid() { return Err(ProvisioningError::Forbidden); }
-    let operation: String = row.try_get("operation").map_err(|_| ProvisioningError::Database)?;
-    let environment: String = row.try_get("environment").map_err(|_| ProvisioningError::Database)?;
-    if operation != OPERATION || environment != "bookflow-demo" { return Err(ProvisioningError::Target); }
-    let descriptor: serde_json::Value = row.try_get("target_descriptor").map_err(|_| ProvisioningError::Database)?;
-    let (database, user, port): (String, String, i32) = sqlx::query_as("SELECT current_database(), current_user, inet_server_port()")
-        .fetch_one(&mut *connection).await.map_err(|_| ProvisioningError::Database)?;
-    if descriptor != serde_json::json!({"alias": target.alias, "compose_project": target.compose_project, "host": target.database_host, "database": database, "user": user, "port": port}) { return Err(ProvisioningError::Target); }
-    let evidence_class: String = row.try_get("evidence_class").map_err(|_| ProvisioningError::Database)?;
-    let approval_reference: String = row.try_get("approval_reference").map_err(|_| ProvisioningError::Database)?;
-    if evidence_class != evidence.evidence_class() || approval_reference != evidence.approval_reference() { return Err(ProvisioningError::Witness); }
-    let snapshot: String = row.try_get("snapshot_id").map_err(|_| ProvisioningError::Database)?;
-    let schema: i32 = row.try_get("schema_version").map_err(|_| ProvisioningError::Database)?;
-    let manifest: String = row.try_get("manifest_sha256").map_err(|_| ProvisioningError::Database)?;
-    let provinces: String = row.try_get("provinces_sha256").map_err(|_| ProvisioningError::Database)?;
-    let localities: String = row.try_get("localities_sha256").map_err(|_| ProvisioningError::Database)?;
-    let province_count: i32 = row.try_get("province_count").map_err(|_| ProvisioningError::Database)?;
-    let locality_count: i32 = row.try_get("locality_count").map_err(|_| ProvisioningError::Database)?;
-    if manifest != MANIFEST_SHA256 || snapshot != candidate.snapshot_id() || schema != candidate.schema_version() as i32 || provinces != candidate.provinces_sha256() || localities != candidate.localities_sha256() || candidate != &CandidateIdentity::from_candidate(evidence.candidate()) || province_count as usize != evidence.candidate().manifest().record_counts.provinces || locality_count as usize != evidence.candidate().manifest().record_counts.localities { return Err(ProvisioningError::Witness); }
-    let version: i32 = row.try_get("witness_version").map_err(|_| ProvisioningError::Database)?;
-    if version != 1 { return Err(ProvisioningError::Witness); }
-    let witness = StateWitness::decode_parts_bound(row.try_get("pre_state").map_err(|_| ProvisioningError::Database)?, row.try_get("expected_post_state").map_err(|_| ProvisioningError::Database)?, candidate)?;
-    let exact_active_noop: bool = row.try_get("exact_active_noop").map_err(|_| ProvisioningError::Database)?;
-    if witness.exact_active_noop != exact_active_noop { return Err(ProvisioningError::Witness); }
-    Ok(ValidatedAttemptContext { attempt_id: consumed.attempt_id, witness, exact_active_noop })
+    let state: String = row
+        .try_get("state")
+        .map_err(|_| ProvisioningError::Database)?;
+    if state != "consumed" {
+        return Err(ProvisioningError::Unavailable);
+    }
+    let capability_id: Uuid = row
+        .try_get("capability_id")
+        .map_err(|_| ProvisioningError::Database)?;
+    if capability_id != consumed.capability_id {
+        return Err(ProvisioningError::Unavailable);
+    }
+    let actor_id: Uuid = row
+        .try_get("actor_user_id")
+        .map_err(|_| ProvisioningError::Database)?;
+    if actor_id != consumed.actor.as_uuid() {
+        return Err(ProvisioningError::Forbidden);
+    }
+    let operation: String = row
+        .try_get("operation")
+        .map_err(|_| ProvisioningError::Database)?;
+    let environment: String = row
+        .try_get("environment")
+        .map_err(|_| ProvisioningError::Database)?;
+    if operation != OPERATION || environment != "bookflow-demo" {
+        return Err(ProvisioningError::Target);
+    }
+    let descriptor: serde_json::Value = row
+        .try_get("target_descriptor")
+        .map_err(|_| ProvisioningError::Database)?;
+    let (database, user, port): (String, String, i32) =
+        sqlx::query_as("SELECT current_database(), current_user, inet_server_port()")
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|_| ProvisioningError::Database)?;
+    if descriptor
+        != serde_json::json!({"alias": target.alias, "compose_project": target.compose_project, "host": target.database_host, "database": database, "user": user, "port": port})
+    {
+        return Err(ProvisioningError::Target);
+    }
+    let evidence_class: String = row
+        .try_get("evidence_class")
+        .map_err(|_| ProvisioningError::Database)?;
+    let approval_reference: String = row
+        .try_get("approval_reference")
+        .map_err(|_| ProvisioningError::Database)?;
+    if evidence_class != evidence.evidence_class()
+        || approval_reference != evidence.approval_reference()
+    {
+        return Err(ProvisioningError::Witness);
+    }
+    let snapshot: String = row
+        .try_get("snapshot_id")
+        .map_err(|_| ProvisioningError::Database)?;
+    let schema: i32 = row
+        .try_get("schema_version")
+        .map_err(|_| ProvisioningError::Database)?;
+    let manifest: String = row
+        .try_get("manifest_sha256")
+        .map_err(|_| ProvisioningError::Database)?;
+    let provinces: String = row
+        .try_get("provinces_sha256")
+        .map_err(|_| ProvisioningError::Database)?;
+    let localities: String = row
+        .try_get("localities_sha256")
+        .map_err(|_| ProvisioningError::Database)?;
+    let province_count: i32 = row
+        .try_get("province_count")
+        .map_err(|_| ProvisioningError::Database)?;
+    let locality_count: i32 = row
+        .try_get("locality_count")
+        .map_err(|_| ProvisioningError::Database)?;
+    if manifest != MANIFEST_SHA256
+        || snapshot != candidate.snapshot_id()
+        || schema != candidate.schema_version() as i32
+        || provinces != candidate.provinces_sha256()
+        || localities != candidate.localities_sha256()
+        || candidate != &CandidateIdentity::from_candidate(evidence.candidate())
+        || province_count as usize != evidence.candidate().manifest().record_counts.provinces
+        || locality_count as usize != evidence.candidate().manifest().record_counts.localities
+    {
+        return Err(ProvisioningError::Witness);
+    }
+    let version: i32 = row
+        .try_get("witness_version")
+        .map_err(|_| ProvisioningError::Database)?;
+    if version != 1 {
+        return Err(ProvisioningError::Witness);
+    }
+    let witness = StateWitness::decode_parts_bound(
+        row.try_get("pre_state")
+            .map_err(|_| ProvisioningError::Database)?,
+        row.try_get("expected_post_state")
+            .map_err(|_| ProvisioningError::Database)?,
+        candidate,
+    )?;
+    let exact_active_noop: bool = row
+        .try_get("exact_active_noop")
+        .map_err(|_| ProvisioningError::Database)?;
+    if witness.exact_active_noop != exact_active_noop {
+        return Err(ProvisioningError::Witness);
+    }
+    Ok(ValidatedAttemptContext {
+        attempt_id: consumed.attempt_id,
+        witness,
+        exact_active_noop,
+    })
 }
 
 impl ConsumedAttempt {
@@ -765,34 +848,79 @@ mod tests {
         assert!(commit_before_marker.is_err());
         sqlx::query("UPDATE georef_provisioning_attempts SET state='confirmed_committed',terminal_at=clock_timestamp() WHERE attempt_id=$1")
             .bind(id).execute(&pool).await.unwrap();
-        let preserved: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT consumed_at FROM georef_provisioning_attempts WHERE attempt_id=$1")
-            .bind(id).fetch_one(&pool).await.unwrap();
+        let preserved: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT consumed_at FROM georef_provisioning_attempts WHERE attempt_id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert!(sqlx::query("INSERT INTO georef_provisioning_audit(attempt_id,event_type,actor_user_id,correlation_id,evidence_class,event_data) VALUES ($1,'commit_confirmed',$2,(SELECT correlation_id FROM georef_provisioning_attempts WHERE attempt_id=$1),'approved_academic_baseline','{}'::jsonb)")
             .bind(id).bind(actor.as_uuid()).execute(&pool).await.is_ok());
         assert!(sqlx::query("INSERT INTO georef_provisioning_audit(attempt_id,event_type,actor_user_id,correlation_id,evidence_class,event_data) VALUES ($1,'commit_confirmed',$2,(SELECT correlation_id FROM georef_provisioning_attempts WHERE attempt_id=$1),'approved_academic_baseline','{}'::jsonb)")
             .bind(id).bind(actor.as_uuid()).execute(&pool).await.is_err());
         let immutable = sqlx::query("UPDATE georef_provisioning_attempts SET consumed_at=issued_at + interval '1 second' WHERE attempt_id=$1")
             .bind(id).execute(&pool).await.expect_err("consumed_at mutation must fail");
-        assert!(matches!(immutable, sqlx::Error::Database(ref db) if db.message().contains("consumption timestamp is immutable")));
-        let temporal_id = issue(&pool, actor, &external, &evidence, &target, &witness).await.unwrap().attempt_id();
-        let temporal_capability = sqlx::query_scalar("SELECT capability_id FROM georef_provisioning_attempts WHERE attempt_id=$1").bind(temporal_id).fetch_one(&pool).await.unwrap();
-        consume(&pool, IssuedAttempt { attempt_id: temporal_id, capability_id: temporal_capability, actor }).await.unwrap();
+        assert!(
+            matches!(immutable, sqlx::Error::Database(ref db) if db.message().contains("consumption timestamp is immutable"))
+        );
+        let temporal_id = issue(&pool, actor, &external, &evidence, &target, &witness)
+            .await
+            .unwrap()
+            .attempt_id();
+        let temporal_capability = sqlx::query_scalar(
+            "SELECT capability_id FROM georef_provisioning_attempts WHERE attempt_id=$1",
+        )
+        .bind(temporal_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        consume(
+            &pool,
+            IssuedAttempt {
+                attempt_id: temporal_id,
+                capability_id: temporal_capability,
+                actor,
+            },
+        )
+        .await
+        .unwrap();
         let temporal = sqlx::query("UPDATE georef_provisioning_attempts SET state='confirmed_committed',terminal_at=consumed_at - interval '1 second' WHERE attempt_id=$1")
             .bind(temporal_id).execute(&pool).await.expect_err("terminal ordering must fail");
-        assert!(matches!(temporal, sqlx::Error::Database(ref db) if db.constraint() == Some("georef_attempt_time_order")));
-        let temporal_state: String = sqlx::query_scalar("SELECT state FROM georef_provisioning_attempts WHERE attempt_id=$1").bind(temporal_id).fetch_one(&pool).await.unwrap();
+        assert!(
+            matches!(temporal, sqlx::Error::Database(ref db) if db.constraint() == Some("georef_attempt_time_order"))
+        );
+        let temporal_state: String = sqlx::query_scalar(
+            "SELECT state FROM georef_provisioning_attempts WHERE attempt_id=$1",
+        )
+        .bind(temporal_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(temporal_state, "consumed");
-        let after: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT consumed_at FROM georef_provisioning_attempts WHERE attempt_id=$1")
-            .bind(id).fetch_one(&pool).await.unwrap();
+        let after: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT consumed_at FROM georef_provisioning_attempts WHERE attempt_id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(after, preserved);
         assert!(sqlx::query("INSERT INTO georef_provisioning_audit(attempt_id,event_type,actor_user_id,correlation_id,evidence_class,event_data) VALUES ($1,'noop_confirmed',$2,(SELECT correlation_id FROM georef_provisioning_attempts WHERE attempt_id=$1),'approved_academic_baseline','{}'::jsonb)")
             .bind(id).bind(actor.as_uuid()).execute(&pool).await.is_err());
-        let noop = issue(&pool, actor, &external, &evidence, &target, &witness).await.unwrap();
+        let noop = issue(&pool, actor, &external, &evidence, &target, &witness)
+            .await
+            .unwrap();
         let mut noop_tx = pool.begin().await.unwrap();
         sqlx::query("UPDATE georef_provisioning_attempts SET state='confirmed_noop',terminal_at=clock_timestamp() WHERE attempt_id=$1 AND state='issued'")
             .bind(noop.attempt_id()).execute(&mut *noop_tx).await.unwrap();
-        let noop_correlation: Uuid = sqlx::query_scalar("SELECT correlation_id FROM georef_provisioning_attempts WHERE attempt_id=$1")
-            .bind(noop.attempt_id()).fetch_one(&mut *noop_tx).await.unwrap();
+        let noop_correlation: Uuid = sqlx::query_scalar(
+            "SELECT correlation_id FROM georef_provisioning_attempts WHERE attempt_id=$1",
+        )
+        .bind(noop.attempt_id())
+        .fetch_one(&mut *noop_tx)
+        .await
+        .unwrap();
         sqlx::query("INSERT INTO georef_provisioning_audit(attempt_id,event_type,actor_user_id,correlation_id,evidence_class,event_data) VALUES ($1,'noop_confirmed',$2,$3,'approved_academic_baseline',$4)")
             .bind(noop.attempt_id()).bind(actor.as_uuid()).bind(noop_correlation).bind(serde_json::json!({"witness": witness})).execute(&mut *noop_tx).await.unwrap();
         noop_tx.commit().await.unwrap();
