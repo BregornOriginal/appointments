@@ -1,20 +1,30 @@
 export const esAR = {
   app: {
-    badge: "Fase 1.0 · Fundaciones",
+    badge: "Argentina · Kinesiología y Rehabilitación",
     title: "Plataforma de Turnos de Kinesiología y Rehabilitación",
     subtitle:
-      "Base técnica inicial preparada para los portales de pacientes, instituciones y administración en Argentina."
+      "Descubrí clínicas verificadas, gestioná tu cuenta de paciente, administrá tu organización y catálogo profesional desde una única plataforma."
+  },
+  nav: {
+    home: "Inicio",
+    patientPortal: "Portal de Pacientes",
+    institutionalPortal: "Portal Institucional",
+    adminPortal: "Portal Administrativo",
+    accountSecurity: "Mi Cuenta y Sesiones",
+    login: "Ingresar",
+    register: "Crear cuenta",
+    logout: "Cerrar sesión"
   },
   portals: {
     patient: {
       title: "Portal de Pacientes",
       description:
-        "Descubrimiento público de clínicas verificadas, registro de pacientes mayores de 18 años y gestión de turnos propios."
+        "Descubrimiento público de clínicas verificadas, registro de pacientes mayores de 18 años, gestión de perfil, documentos legales y sesiones."
     },
     institutional: {
       title: "Portal Institucional",
       description:
-        "Registro institucional, gestión de membresías (titular y secretaría), profesionales, servicios, agendas y turnos."
+        "Registro institucional, gestión de membresías (titular y secretaría), configuración de clínica, profesionales y servicios."
     },
     admin: {
       title: "Portal Administrativo",
@@ -22,8 +32,21 @@ export const esAR = {
         "Aprobación y supervisión de organizaciones, gobierno de cuentas y auditoría de acciones sensibles."
     }
   },
+  accountTypes: {
+    patient: "Paciente",
+    clinic_staff: "Personal Institucional",
+    platform_staff: "Administrador de Plataforma"
+  },
+  orgStatuses: {
+    draft: "Borrador",
+    pending_review: "En revisión",
+    approved: "Aprobada",
+    rejected: "Rechazada",
+    suspended: "Suspendida",
+    closed: "Cerrada"
+  },
   status: {
-    note: "Los flujos de registro, autenticación por sesiones y gestión de turnos se implementarán a partir de la Fase 1.1."
+    note: "Fases 1 a 4 activas: IAM con sesiones revocables, organizaciones, clínicas, profesionales, servicios, agendas y disponibilidad."
   }
 } as const;
 

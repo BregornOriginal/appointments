@@ -1,11 +1,38 @@
-import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
-import { App } from "./App";
+import { render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AppRoutes } from "./App";
 
-describe("App (Phase 1.0 Foundation)", () => {
-  it("renders the Argentine Spanish landing shell with the three platform portals", () => {
-    render(<App />);
+describe("App SPA portals (es-AR)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("renders the three portals and public clinic directory section in es-AR", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/auth/session")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ error: { code: "unauthorized", message: "Auth required" } }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" }
+          })
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" }
+        })
+      );
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <AppRoutes />
+      </MemoryRouter>
+    );
 
     expect(
       screen.getByRole("heading", {
@@ -15,5 +42,6 @@ describe("App (Phase 1.0 Foundation)", () => {
     expect(screen.getByRole("heading", { name: "Portal de Pacientes" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Portal Institucional" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Portal Administrativo" })).toBeInTheDocument();
+    expect(await screen.findByText(/No se encontraron clínicas publicadas/i)).toBeInTheDocument();
   });
 });

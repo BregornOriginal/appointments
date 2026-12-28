@@ -1,55 +1,45 @@
-import { DEFAULT_LOCALE, getDictionary } from "./i18n";
+import { BrowserRouter, Route, Routes } from "react-router";
+import { Layout } from "./components/Layout";
+import { AuthProvider } from "./context/AuthContext";
+import { AcceptInvitationPage } from "./pages/AcceptInvitationPage";
+import { AccountSecurityPage } from "./pages/AccountSecurityPage";
+import { AdminPortalPage } from "./pages/AdminPortalPage";
+import { HomePage } from "./pages/HomePage";
+import { InstitutionalPortalPage } from "./pages/InstitutionalPortalPage";
+import { LoginPage } from "./pages/LoginPage";
+import { ForgotPasswordPage, ResetPasswordPage } from "./pages/PasswordRecoveryPages";
+import { PatientPortalPage } from "./pages/PatientPortalPage";
+import { PublicClinicDetailPage } from "./pages/PublicClinicDetailPage";
+import { RegisterPage } from "./pages/RegisterPage";
+import { VerifyEmailPage } from "./pages/VerifyEmailPage";
+
+export function AppRoutes() {
+  return (
+    <AuthProvider>
+      <Layout>
+        <Routes>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/clinicas/:slug" element={<PublicClinicDetailPage />} />
+          <Route path="/ingresar" element={<LoginPage />} />
+          <Route path="/registro" element={<RegisterPage />} />
+          <Route path="/verificar-email" element={<VerifyEmailPage />} />
+          <Route path="/recuperar-contrasena" element={<ForgotPasswordPage />} />
+          <Route path="/restablecer-contrasena" element={<ResetPasswordPage />} />
+          <Route path="/invitaciones/aceptar" element={<AcceptInvitationPage />} />
+          <Route path="/paciente" element={<PatientPortalPage />} />
+          <Route path="/institucional" element={<InstitutionalPortalPage />} />
+          <Route path="/admin" element={<AdminPortalPage />} />
+          <Route path="/cuenta" element={<AccountSecurityPage />} />
+        </Routes>
+      </Layout>
+    </AuthProvider>
+  );
+}
 
 export function App() {
-  const t = getDictionary(DEFAULT_LOCALE);
-
   return (
-    <main lang={DEFAULT_LOCALE} className="mx-auto max-w-5xl px-6 py-12">
-      <header className="space-y-3">
-        <p className="text-xs font-semibold uppercase tracking-wider text-sky-700">
-          {t.app.badge}
-        </p>
-        <h1 className="text-3xl font-semibold tracking-tight text-slate-900">
-          {t.app.title}
-        </h1>
-        <p className="max-w-3xl text-slate-600">{t.app.subtitle}</p>
-      </header>
-
-      <section
-        aria-label="Portales de la plataforma"
-        className="mt-10 grid gap-6 md:grid-cols-3"
-      >
-        <article className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h2 className="text-lg font-semibold text-slate-900">
-            {t.portals.patient.title}
-          </h2>
-          <p className="mt-2 text-sm text-slate-600">
-            {t.portals.patient.description}
-          </p>
-        </article>
-
-        <article className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h2 className="text-lg font-semibold text-slate-900">
-            {t.portals.institutional.title}
-          </h2>
-          <p className="mt-2 text-sm text-slate-600">
-            {t.portals.institutional.description}
-          </p>
-        </article>
-
-        <article className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h2 className="text-lg font-semibold text-slate-900">
-            {t.portals.admin.title}
-          </h2>
-          <p className="mt-2 text-sm text-slate-600">
-            {t.portals.admin.description}
-          </p>
-        </article>
-      </section>
-
-      <footer className="mt-8 rounded-lg bg-slate-50 p-4 text-sm text-slate-600">
-        {t.status.note}
-      </footer>
-    </main>
+    <BrowserRouter>
+      <AppRoutes />
+    </BrowserRouter>
   );
 }
