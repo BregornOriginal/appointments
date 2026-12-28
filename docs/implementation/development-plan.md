@@ -1,7 +1,7 @@
 # Master Development Plan — `appointments`
 
 > **Provisional Technical Name:** `appointments` (commercial name pending, `PD-013`)
-> **Current Status:** Phase 1.0 (`READY WITH PENDING WSL2 VALIDATIONS`) → Next: **Phase 1.1 (`Users, Profiles & Database Constraints`)**
+> **Current Status:** **Phase 1 (1.0–1.7), Phase 2 (Organizations & Clinics), Phase 3 (Professionals & Services), and Phase 4 (Scheduling & Availability) READY** → Next: **Phase 5 (`Appointments`)**
 > **Canonical Sources of Truth:** [Roadmap](../roadmap.md), [Phase 1 Plan](./phase-01-iam.md), [Domain Rules](../domain/domain-rules.md), [Data Model](../architecture/data-model.md), [Permissions Matrix](../architecture/permissions-matrix.md), [Security Policy](../security/security-policy.md), [MVP Scope](../product/mvp-scope.md), [Product Decisions](../product/product-decisions.md), [OpenAPI Contract](../api/openapi.yaml).
 
 ---

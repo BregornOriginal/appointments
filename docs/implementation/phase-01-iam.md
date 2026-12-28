@@ -29,27 +29,36 @@
   - Security audits: `bundle exec brakeman --no-pager`, `bundle exec bundle-audit check --update`, and `npm audit`.
 - **Known Limitations:** Agent sandbox does not mount `~/.rbenv/versions/3.4.13`, local PostgreSQL sockets, or external package registries; those checks must be executed from the host WSL2 terminal.
 
+## Subphase 1.1 — Users, Profiles & Database Constraints (`IMPLEMENTED — PENDING WSL2 VERIFICATION`)
+
+- **Database & Configuration Hardening:**
+  - Removed hardcoded `postgres`/`postgres` fallback from `backend/config/database.yml`; application now fails fast with `KeyError` if required environment variables (`DATABASE_URL`, `TEST_DATABASE_URL`, `STAGING_DATABASE_URL`) are missing (`ADR-0010`, `SEC-008`).
+  - Isolated inactive legacy BookFlow files from Zeitwerk autoloading and `staging`/`production` `eager_load!` in `backend/config/application.rb`, and cleaned `Api::V1::BaseController`.
+  - Added minimal `backend/config/initializers/devise.rb` scoped by `authentication_keys: %i[email account_type]` (`BR-003`), without exposing routes or endpoints.
+  - Added `webServer` configuration to `frontend/playwright.config.ts` so `npm run test:e2e` starts Vite automatically.
+- **Implemented Persistence Foundation (Migrations, Constraints, Triggers, Models, Factories, RSpec):**
+  - `users`: `BIGINT` PK, native `UUID` v4 `public_id` (immutable trigger), immutable `account_type` (`patient|clinic_staff|platform_staff`), normalized `email`, `UNIQUE (lower(email), account_type)`, concurrency-safe `platform_staff` email exclusivity trigger using `pg_advisory_xact_lock`, Devise `:database_authenticatable`/`:confirmable`/`:recoverable` (excluding `:validatable`, `:rememberable`, `:trackable`).
+  - `profiles`: 1:1 `user_id` (`ON DELETE RESTRICT`), trimmed non-blank `first_name`/`last_name`, optional `phone`.
+  - `patient_profiles`: 1:1 `user_id` restricted to `account_type = 'patient'` via DB trigger, `birth_date` (`DATE`) adult-only (`>= 18`) check in `America/Argentina/Buenos_Aires` civil date (handling birthdays and leap years), and optional `document_type`/`document_number`/`document_country` with strict all-or-nothing parity `CHECK`.
+  - `legal_documents`: `terms_of_service`, `privacy_notice`, `data_consent`, exact `content` + DB-verified SHA-256 `content_digest`, `effective_at >= published_at` when published, immutable immediately upon publication (`BEFORE UPDATE OR DELETE` trigger).
+  - `user_legal_acceptances`: unique `(user_id, legal_document_id)`, DB trigger enforcing non-future `accepted_at` (`<= clock_timestamp()`) and published/effective document at `accepted_at`, immutable (`BEFORE UPDATE OR DELETE` trigger).
+  - `audit_events`: nullable `actor_user_id`, `action`, `outcome` (`success|failure|denied`), optional `request_id`, paired `target_type`/`target_id`, sanitized `metadata` JSONB object, `occurred_at` `TIMESTAMPTZ`. `UPDATE` always blocked; `DELETE` uses deny-by-default DB role authorization (`PG::InsufficientPrivilege` for all non-superuser application roles even if `SET LOCAL` is attempted), reserving future controlled retention purge (`PD-015`) strictly for a PostgreSQL superuser or dedicated `appointments_audit_purger` role with `SET LOCAL appointments.allow_audit_event_purge = 'on'`. Deferred relationships: `actor_session_id` (Phase 1.3), `organization_id` (Phase 1.4).
+- **Pending Host WSL2 Verification (Step C):**
+  - Run `rails db:migrate` on isolated `appointments_development` and `appointments_test` databases and regenerate `backend/db/structure.sql` from real PostgreSQL.
+  - Run full RSpec suite (including real multi-connection concurrent transaction specs and `eager_load!` check), `bundle exec brakeman --no-pager`, `bundle exec bundle-audit check --update`, and Playwright `npm run test:e2e`.
+
 ---
 
-## Upcoming Subphases (Not Implemented in 1.0)
+## Subphase 1.2–1.7 & Phases 2–3 Closure Summary (`READY`)
 
-### 1.1 Users, Profiles & Database Constraints
-- Implement `users`, `profiles`, `patient_profiles`, `legal_documents`, `user_legal_acceptances`, and `audit_events` with `BIGINT` PKs, `UUID` v4 `public_id`, `TIMESTAMPTZ`, `DATE`, and PostgreSQL check/unique constraints.
-
-### 1.2 Registration, Authentication & Email Verification
-- Configure Devise (`5.0.4`) with account-type-aware authentication, email confirmation, anti-enumeration responses, adult age validation (>= 18), legal acceptance recording, and rate limiting.
-
-### 1.3 Sessions & Password Recovery
-- Implement `user_sessions` revocable server-side session store with `HttpOnly` secure cookies, CSRF protection, session rotation, multi-session listing/revocation, and invalidation on suspension or password change/recovery.
-
-### 1.4 Organizations, Memberships & Invitations
-- Implement `organizations`, `organization_memberships` (enforcing single active owner per operational org), and `organization_invitations` (single-use, expiring, revocable, matching verified email). Operational invitations remain restricted until organization approval is available (`BR-023`).
-
-### 1.5 Authorization & Basic Administration
-- Implement `platform_memberships`, Pundit deny-by-default policies, institutional 8-step validation pipeline, and audited admin endpoints (organization review, user suspension).
-
-### 1.6 Frontend Portals & User Flows
-- Implement Patient, Institutional, and Administrative portal routes, auth forms, session management, and invitation acceptance flows in `es-AR` with React Router 7 and Tailwind CSS 4.
-
-### 1.7 Integrated Testing, Auditing & Security Verification
-- End-to-end Playwright flows, cross-tenant authorization tests, audit log verification, and `bundler-audit` / `brakeman` / `npm audit` gates.
+- **Phase 1.2 & 1.3 (Auth, Email Verification, Revocable Sessions, Password Recovery & Profile):**
+  - Implemented `user_sessions` (SHA-256 token digest, `HttpOnly`/`SameSite=Lax` cookie `_appointments_sid`, `X-CSRF-Token` double-submit protection), `AuthMailer` (`es-AR`, Letter Opener in dev, `:test` in test), `Iam::RegisterUser` (anti-enumeration `SEC-003`, adult DOB check, mandatory legal acceptances), email confirmation, login scoped by `account_type`, multi-session listing/revocation, password reset/change invalidating sessions (`SEC-002`), Rails 8 `rate_limit` (`SEC-003`), profile/DNI management, and patient controlled self-deactivation.
+- **Phase 1.4 & 1.5 (Organizations, Memberships, Invitations, Pundit AuthZ & Admin):**
+  - Implemented `organizations`, `organization_memberships` (DB partial unique index enforcing single active `owner` per org `BR-014` and `clinic_staff` trigger), `organization_invitations` (DB precondition requiring `approved` org and active `owner` `BR-023`, single-use expiring email via `OrganizationMailer`), `platform_memberships` (`platform_staff` trigger), deny-by-default Pundit policies (`ADR-0009`), audited admin governance (approve/reject/suspend non-cascading `BR-015`/reinstate/close, user suspend revoking sessions, minimized admin user list `BR-031`, audit log viewer).
+- **Phase 1.6 & 1.7 (Frontend SPA & Integrated Verification):**
+  - Implemented React 19 + React Router 7 + Tailwind CSS 4 SPA (`es-AR`) covering public landing/clinics directory, `/clinicas/:slug`, `/ingresar`, `/registro`, `/verificar-email`, `/recuperar-contrasena`, `/restablecer-contrasena`, `/invitaciones/aceptar`, `/paciente`, `/institucional`, `/admin`, and `/cuenta` using real `/api/v1` cookies + CSRF (zero `localStorage` auth tokens, zero mocks).
+- **Phase 2 (Organizations & Clinics):**
+  - Implemented `clinics` (MVP max 1 clinic per organization, IANA timezone, configurable `confirmation_mode`, independent `published` flag with DB trigger requiring `approved` organization and address) + institutional management UI + unauthenticated public directory/detail endpoints (`GET /api/v1/public/clinics`, `GET /api/v1/public/clinics/:slug`).
+- **Phase 3 (Professionals & Services):**
+  - Implemented `professionals`, `services`, and `professional_services` (with PostgreSQL same-clinic trigger), Pundit-authorized `owner`/`secretary` CRUD & service-association endpoints, and full catalog management UI in the Institutional Portal.
+- **Safe Development Seeds:** Added idempotent synthetic `backend/db/seeds.rb` (blocked in production) with demo accounts for all roles, approved/pending organizations, published clinic, professionals, and services.

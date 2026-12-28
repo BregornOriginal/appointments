@@ -1,11 +1,13 @@
 openapi: 3.1.0
 info:
   title: Appointments Platform API
-  version: 0.1.0
+  version: 0.4.0
   description: >-
-    Incremental OpenAPI specification for the kinesiology and physical
-    rehabilitation appointments platform (/api/v1). Phase 1.0 documents the
-    baseline health endpoint and shared conventions only.
+    REST JSON API (/api/v1) for the kinesiology and physical rehabilitation
+    appointments platform covering Phase 1 (IAM), Phase 2 (Organizations &
+    Clinics), Phase 3 (Professionals & Services), and Phase 4 (Scheduling &
+    Availability). Authentication uses revocable server-side sessions in
+    HttpOnly cookies plus X-CSRF-Token on mutating requests (ADR-0008).
 servers:
   - url: /api/v1
     description: Same-origin API v1 base path (proxied via Vite in local development)
@@ -13,40 +15,687 @@ paths:
   /health:
     get:
       summary: Service health check
-      operationId: getHealth
-      tags:
-        - System
+      tags: [System]
       responses:
         "200":
           description: API process is reachable
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                  - status
-                properties:
-                  status:
-                    type: string
-                    enum:
-                      - ok
+  /legal_documents/current:
+    get:
+      summary: List currently published and effective legal documents by locale
+      tags: [Legal]
+      parameters:
+        - name: locale
+          in: query
+          schema: { type: string, default: es-AR }
+      responses:
+        "200": { description: Current effective legal documents }
+  /auth/csrf:
+    get:
+      summary: Issue or return CSRF token cookie
+      tags: [Auth]
+      responses:
+        "200": { description: CSRF token issued }
+  /auth/registrations:
+    post:
+      summary: Register adult patient or clinic_staff account (anti-enumeration)
+      tags: [Auth]
+      responses:
+        "202": { description: Generic confirmation accepted response }
+        "422": { description: Validation error }
+        "429": { description: Rate limited }
+  /auth/confirmations:
+    post:
+      summary: Verify email address with single-use token
+      tags: [Auth]
+      responses:
+        "200": { description: Email confirmed }
+        "422": { description: Invalid or expired token }
+  /auth/confirmations/resend:
+    post:
+      summary: Resend email confirmation (anti-enumeration)
+      tags: [Auth]
+      responses:
+        "202": { description: Generic resend accepted response }
+  /auth/sessions:
+    post:
+      summary: Authenticate with email, password, and explicit account_type
+      tags: [Auth]
+      responses:
+        "200": { description: Authenticated; sets HttpOnly _appointments_sid cookie }
+        "401": { description: Invalid credentials }
+        "403": { description: Email unverified or account inactive }
+        "429": { description: Rate limited }
+    get:
+      summary: List active sessions for current user
+      tags: [Sessions]
+      responses:
+        "200": { description: Active session list }
+    delete:
+      summary: Bulk revoke active sessions for current user
+      tags: [Sessions]
+      responses:
+        "204": { description: Sessions revoked }
+  /auth/session:
+    get:
+      summary: Get current authenticated user and session context
+      tags: [Sessions]
+      responses:
+        "200": { description: Current user }
+        "401": { description: Unauthenticated }
+    delete:
+      summary: Logout and revoke current session
+      tags: [Sessions]
+      responses:
+        "204": { description: Session revoked }
+  /auth/sessions/{public_id}:
+    delete:
+      summary: Revoke a single active session belonging to current user
+      tags: [Sessions]
+      parameters:
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204": { description: Session revoked }
+        "404": { description: Session not found }
+  /auth/password_resets:
+    post:
+      summary: Request password reset email (anti-enumeration)
+      tags: [Auth]
+      responses:
+        "202": { description: Generic accepted response }
+    put:
+      summary: Complete password reset and revoke all active sessions
+      tags: [Auth]
+      responses:
+        "200": { description: Password updated }
+        "422": { description: Invalid/expired token or validation error }
+  /me/profile:
+    get:
+      summary: Retrieve own profile and patient profile
+      tags: [Me]
+      responses:
+        "200": { description: User profile }
+    patch:
+      summary: Update own profile and optional patient identification triad
+      tags: [Me]
+      responses:
+        "200": { description: Profile updated }
+  /me/password:
+    put:
+      summary: Change password, rotate current session, and revoke other sessions
+      tags: [Me]
+      responses:
+        "200": { description: Password changed }
+  /me/legal_acceptances:
+    get:
+      summary: List own legal document acceptances
+      tags: [Me]
+      responses:
+        "200": { description: Legal acceptances }
+    post:
+      summary: Record acceptance of a published and effective legal document
+      tags: [Me]
+      responses:
+        "201": { description: Acceptance recorded }
+  /me/deactivate:
+    post:
+      summary: Controlled self-deactivation for patient accounts
+      tags: [Me]
+      responses:
+        "200": { description: Account deactivated }
+        "403": { description: Forbidden for non-patient accounts }
+  /organizations:
+    get:
+      summary: List organizations where current clinic_staff has an active membership
+      tags: [Organizations]
+      responses:
+        "200": { description: User organizations }
+    post:
+      summary: Create draft organization and assign creator as active owner
+      tags: [Organizations]
+      responses:
+        "201": { description: Organization created }
+  /organizations/{public_id}:
+    get:
+      summary: Show organization details for active member
+      tags: [Organizations]
+      parameters:
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Organization detail }
+    patch:
+      summary: Update protected institutional data (owner only)
+      tags: [Organizations]
+      parameters:
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Organization updated }
+  /organizations/{public_id}/submit_review:
+    post:
+      summary: Submit draft or rejected organization for administrative review (owner only)
+      tags: [Organizations]
+      parameters:
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Submitted for review }
+  /organizations/{organization_public_id}/memberships:
+    get:
+      summary: List organization memberships
+      tags: [Organizations]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Memberships list }
+  /organizations/{organization_public_id}/memberships/{public_id}/revoke:
+    post:
+      summary: Non-destructively revoke secretary membership (owner only)
+      tags: [Organizations]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Membership revoked }
+  /organizations/{organization_public_id}/invitations:
+    get:
+      summary: List invitations (owner only)
+      tags: [Organizations]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Invitations list }
+    post:
+      summary: Issue single-use expiring secretary invitation (owner of approved org only)
+      tags: [Organizations]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "201": { description: Invitation issued }
+  /organizations/{organization_public_id}/invitations/{public_id}/revoke:
+    post:
+      summary: Revoke pending invitation (owner only)
+      tags: [Organizations]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Invitation revoked }
+  /invitations/{token}:
+    get:
+      summary: Preview invitation metadata without consuming token
+      tags: [Organizations]
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Invitation preview }
+  /invitations/accept:
+    post:
+      summary: Accept invitation as verified clinic_staff with matching email
+      tags: [Organizations]
+      responses:
+        "200": { description: Membership activated }
+  /organizations/{organization_public_id}/clinic:
+    get:
+      summary: Get organization clinic configuration
+      tags: [Clinics]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Clinic or null }
+    post:
+      summary: Create clinic for organization (owner only, max 1 in MVP)
+      tags: [Clinics]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "201": { description: Clinic created }
+    patch:
+      summary: Update clinic configuration (owner only)
+      tags: [Clinics]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Clinic updated }
+  /organizations/{organization_public_id}/clinic/publish:
+    post:
+      summary: Publish clinic (owner only, requires approved organization and address)
+      tags: [Clinics]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Clinic published }
+  /organizations/{organization_public_id}/clinic/unpublish:
+    post:
+      summary: Unpublish clinic (owner only)
+      tags: [Clinics]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Clinic unpublished }
+  /organizations/{organization_public_id}/clinic/professionals:
+    get:
+      summary: List clinic professionals
+      tags: [Catalog]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Professionals list }
+    post:
+      summary: Create professional (owner/secretary of approved organization)
+      tags: [Catalog]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "201": { description: Professional created }
+  /organizations/{organization_public_id}/clinic/professionals/{public_id}:
+    patch:
+      summary: Update professional (owner/secretary of approved organization)
+      tags: [Catalog]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Professional updated }
+  /organizations/{organization_public_id}/clinic/professionals/{public_id}/services:
+    put:
+      summary: Replace assigned same-clinic services for a professional
+      tags: [Catalog]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Services synchronized }
+  /organizations/{organization_public_id}/clinic/services:
+    get:
+      summary: List clinic services
+      tags: [Catalog]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Services list }
+    post:
+      summary: Create service (owner/secretary of approved organization)
+      tags: [Catalog]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "201": { description: Service created }
+  /organizations/{organization_public_id}/clinic/services/{public_id}:
+    patch:
+      summary: Update service (owner/secretary of approved organization)
+      tags: [Catalog]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Service updated }
+  /organizations/{organization_public_id}/clinic/calendar:
+    get:
+      summary: Get centralized clinic calendar aggregating schedules and internal time-offs (max 31 days)
+      tags: [Scheduling]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: start_date
+          in: query
+          schema: { type: string, format: date }
+        - name: end_date
+          in: query
+          schema: { type: string, format: date }
+        - name: professional_public_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Centralized clinic calendar }
+  /organizations/{organization_public_id}/clinic/professionals/{professional_public_id}/schedules:
+    get:
+      summary: List weekly recurring schedules for a professional
+      tags: [Scheduling]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: professional_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Recurring schedules }
+    post:
+      summary: Create weekly recurring schedule (auto-splits overnight schedules across consecutive days)
+      tags: [Scheduling]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: professional_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "201": { description: Schedule(s) created }
+        "409": { description: Schedule overlaps existing active block }
+  /organizations/{organization_public_id}/clinic/professionals/{professional_public_id}/schedules/{public_id}:
+    patch:
+      summary: Update recurring schedule
+      tags: [Scheduling]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: professional_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Schedule updated }
+    delete:
+      summary: Delete recurring schedule
+      tags: [Scheduling]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: professional_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204": { description: Schedule deleted }
+  /organizations/{organization_public_id}/clinic/professionals/{professional_public_id}/time_offs:
+    get:
+      summary: List partial-day, full-day, and multi-day time-offs for a professional (internal)
+      tags: [Scheduling]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: professional_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Professional time-offs }
+    post:
+      summary: Create partial-day, full-day, or multi-day time-off (internal reason never exposed publicly)
+      tags: [Scheduling]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: professional_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "201": { description: Time-off created }
+  /organizations/{organization_public_id}/clinic/professionals/{professional_public_id}/time_offs/{public_id}:
+    delete:
+      summary: Delete professional time-off
+      tags: [Scheduling]
+      parameters:
+        - name: organization_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: professional_public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204": { description: Time-off deleted }
+  /public/clinics/{clinic_slug}/availability:
+    get:
+      summary: Compute available UTC slots for an approved & published clinic without exposing internal time-off reasons
+      tags: [Public]
+      parameters:
+        - name: clinic_slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: professional_public_id
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+        - name: service_public_id
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+        - name: date
+          in: query
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        "200": { description: Available UTC slots }
+        "404": { description: Clinic not publicly visible or resource not found }
+  /public/clinics:
+    get:
+      summary: List publicly visible clinics (approved org + published clinic)
+      tags: [Public]
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+      responses:
+        "200": { description: Public clinics directory }
+  /public/clinics/{slug}:
+    get:
+      summary: Show public clinic detail with active professionals and services
+      tags: [Public]
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Public clinic detail }
+        "404": { description: Clinic not found or not publicly visible }
+  /admin/organizations:
+    get:
+      summary: List all organizations for administrative review
+      tags: [Admin]
+      responses:
+        "200": { description: Organizations list }
+  /admin/organizations/{public_id}/approve:
+    post:
+      summary: Approve pending organization (audited)
+      tags: [Admin]
+      parameters:
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Organization approved }
+  /admin/organizations/{public_id}/reject:
+    post:
+      summary: Reject pending organization with reason (audited)
+      tags: [Admin]
+      parameters:
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Organization rejected }
+  /admin/organizations/{public_id}/suspend:
+    post:
+      summary: Suspend approved organization without suspending members (BR-015, audited)
+      tags: [Admin]
+      parameters:
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Organization suspended }
+  /admin/organizations/{public_id}/reinstate:
+    post:
+      summary: Reinstate suspended organization (audited)
+      tags: [Admin]
+      parameters:
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Organization reinstated }
+  /admin/organizations/{public_id}/close:
+    post:
+      summary: Close organization (audited)
+      tags: [Admin]
+      parameters:
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Organization closed }
+  /admin/users:
+    get:
+      summary: List minimized user accounts (no sensitive patient PII, BR-031)
+      tags: [Admin]
+      responses:
+        "200": { description: Users list }
+  /admin/users/{public_id}/suspend:
+    post:
+      summary: Suspend user account and immediately revoke all active sessions (SEC-002, audited)
+      tags: [Admin]
+      parameters:
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: User suspended }
+  /admin/users/{public_id}/reactivate:
+    post:
+      summary: Reactivate suspended user account (audited)
+      tags: [Admin]
+      parameters:
+        - name: public_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: User reactivated }
+  /admin/audit_events:
+    get:
+      summary: Query sanitized audit events
+      tags: [Admin]
+      responses:
+        "200": { description: Audit events }
 components:
   schemas:
     ErrorResponse:
       type: object
-      required:
-        - error
+      required: [error]
       properties:
         error:
           type: object
-          required:
-            - code
-            - message
+          required: [code, message]
           properties:
-            code:
-              type: string
-            message:
-              type: string
+            code: { type: string }
+            message: { type: string }
             details:
               type: object
               additionalProperties: true
