@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 class ProfessionalService < ApplicationRecord
-  belongs_to :professional
-  belongs_to :service
+  belongs_to :professional, inverse_of: :professional_services
+  belongs_to :service, inverse_of: :professional_services
 
   validates :service_id, uniqueness: { scope: :professional_id }
   validate :same_clinic_membership
