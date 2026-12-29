@@ -654,14 +654,14 @@ pub(crate) async fn load_for_recovery(
     let no_op: bool = row
         .try_get("exact_active_noop")
         .map_err(|_| ProvisioningError::Database)?;
+    if operation != OPERATION || environment != target.alias || stored_target != descriptor {
+        return Err(ProvisioningError::Target);
+    }
     if capability_id.is_nil()
         || correlation_id.is_nil()
         || actor_id.is_nil()
         || issuer.trim().is_empty()
         || subject.trim().is_empty()
-        || operation != OPERATION
-        || environment != target.alias
-        || stored_target != descriptor
         || evidence_class != evidence.evidence_class()
         || reference != evidence.approval_reference()
         || snapshot != INITIAL_SNAPSHOT_ID
