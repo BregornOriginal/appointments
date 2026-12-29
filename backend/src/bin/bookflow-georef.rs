@@ -590,6 +590,41 @@ mod tests {
     }
 
     #[test]
+    fn all_d20_uncertainty_variants_have_exit_code_five_and_phase_diagnostics() {
+        use super::{OperationalFailure, exit_code, failure_message};
+        let id = uuid::Uuid::new_v4();
+        let cases = [
+            (
+                OperationalFailure::IssuanceUnresolved,
+                "issuance_unresolved",
+            ),
+            (
+                OperationalFailure::ConsumptionUncertain { attempt_id: id },
+                "consumption_uncertain",
+            ),
+            (
+                OperationalFailure::DispatchUncertain { attempt_id: id },
+                "dispatch_uncertain",
+            ),
+            (
+                OperationalFailure::ReconciliationUncertain { attempt_id: id },
+                "reconciliation_uncertain",
+            ),
+        ];
+        for (error, diagnostic) in cases {
+            assert_eq!(exit_code(&Err(error)), 5);
+            assert!(failure_message(&error).contains(diagnostic));
+        }
+        let consumption =
+            failure_message(&OperationalFailure::ConsumptionUncertain { attempt_id: id });
+        assert!(!consumption.contains("run provision reconcile"));
+        assert!(
+            failure_message(&OperationalFailure::DispatchUncertain { attempt_id: id })
+                .contains("run provision reconcile")
+        );
+    }
+
+    #[test]
     fn operational_import_is_fail_closed_until_t007() {
         assert_eq!(
             super::import_authorization_guard().unwrap_err(),

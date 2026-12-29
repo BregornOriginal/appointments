@@ -2134,4 +2134,155 @@ mod tests {
         revoked_executor.rollback().await.unwrap();
         assert_eq!(protected_state(&pool).await, protected_before);
     }
+
+    #[tokio::test]
+    #[ignore = "requires the isolated bookflow_r3_disposable PostgreSQL target"]
+    async fn disposable_academic_admission_and_exact_active_noop() {
+        let url = std::env::var("M7_R3_DISPOSABLE_DATABASE_URL").unwrap();
+        let options: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+        let pool = PgPool::connect_with(options).await.unwrap();
+        let db: String = sqlx::query_scalar("SELECT current_database()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let role: String = sqlx::query_scalar("SELECT current_user")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(db, "bookflow_r3_disposable");
+        assert_eq!(role, "bookflow_test");
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let actor = UserId::new(Uuid::new_v4());
+        let issuer = "http://issuer.disposable.invalid";
+        let subject = Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO users(id) VALUES ($1)")
+            .bind(actor.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO user_auth_identities(issuer,subject,user_id) VALUES ($1,$2,$3)")
+            .bind(issuer)
+            .bind(&subject)
+            .bind(actor.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO global_administrators(user_id,status) VALUES ($1,'active')")
+            .bind(actor.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE administrative_bootstrap_state SET status='completed',user_id=$1,issuer=$2,subject=$3,completed_at=clock_timestamp() WHERE singleton_key='global'")
+            .bind(actor.as_uuid()).bind(issuer).bind(&subject).execute(&pool).await.unwrap();
+        let external = ExternalIdentity::new(
+            issuer.try_into().unwrap(),
+            subject.as_str().try_into().unwrap(),
+        );
+        let evidence = crate::georef_academic_evidence::verify_approved_local_baseline(
+            std::path::Path::new("data/georef"),
+            "bookflow-demo",
+        )
+        .unwrap();
+        let target = LocalTarget {
+            alias: "bookflow-demo".into(),
+            compose_project: "bookflow-demo".into(),
+            database_host: "127.0.0.1".into(),
+            database_name: db,
+            database_user: role,
+        };
+        let prior_sequence: Option<i64> =
+            sqlx::query_scalar("SELECT max(admission_sequence) FROM georef_snapshots")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let before =
+            crate::georef_transaction_sqlx::capture_academic_witness(pool.clone(), &evidence)
+                .await
+                .unwrap();
+        let first = issue(&pool, actor, &external, &evidence, &target, &before)
+            .await
+            .unwrap();
+        let first_id = first.attempt_id();
+        let consumed = consume(&pool, first).await.unwrap();
+        let result = crate::georef_transaction_sqlx::SqlxExecutionBoundary::new(pool.clone())
+            .admit_academic_once(consumed, &evidence, &target)
+            .await
+            .unwrap();
+        assert!(matches!(
+            result,
+            crate::georef_transaction::AdmissionResult::Confirmed(_)
+        ));
+        let first_state: String = sqlx::query_scalar(
+            "SELECT state FROM georef_provisioning_attempts WHERE attempt_id=$1",
+        )
+        .bind(first_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(first_state, "confirmed_committed");
+        let binding: (String, String, String, i64) = sqlx::query_as(
+            "SELECT snapshot_id,trim(provinces_sha256),trim(localities_sha256),admission_sequence FROM georef_snapshots WHERE snapshot_id=$1",
+        )
+        .bind(INITIAL_SNAPSHOT_ID)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(binding.0, INITIAL_SNAPSHOT_ID);
+        assert_eq!(binding.1, INITIAL_PROVINCES_SHA256);
+        assert_eq!(binding.2, INITIAL_LOCALITIES_SHA256);
+        assert_eq!(binding.3, prior_sequence.unwrap_or(0) + 1);
+        let committed_markers: i64 = sqlx::query_scalar("SELECT count(*) FROM georef_provisioning_audit WHERE attempt_id=$1 AND event_type='commit_confirmed'")
+            .bind(first_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(committed_markers, 1);
+        let provinces: i64 = sqlx::query_scalar("SELECT count(*) FROM geographic_provinces")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let localities: i64 = sqlx::query_scalar("SELECT count(*) FROM geographic_localities")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!((provinces, localities), (24, 4028));
+        let active: Option<String> = sqlx::query_scalar(
+            "SELECT active_snapshot_id FROM georef_catalog_state WHERE singleton=TRUE",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(active.as_deref(), Some(INITIAL_SNAPSHOT_ID));
+        let snapshot_before: serde_json::Value = sqlx::query_scalar("SELECT COALESCE(jsonb_agg(to_jsonb(s) ORDER BY admission_sequence),'[]'::jsonb) FROM georef_snapshots s")
+            .fetch_one(&pool).await.unwrap();
+        let geography_before: serde_json::Value = sqlx::query_scalar("SELECT jsonb_build_object('provinces',(SELECT COALESCE(jsonb_agg(to_jsonb(p) ORDER BY id),'[]'::jsonb) FROM geographic_provinces p),'localities',(SELECT COALESCE(jsonb_agg(to_jsonb(l) ORDER BY id),'[]'::jsonb) FROM geographic_localities l))")
+            .fetch_one(&pool).await.unwrap();
+        let noop_witness =
+            crate::georef_transaction_sqlx::capture_academic_witness(pool.clone(), &evidence)
+                .await
+                .unwrap();
+        let second = issue(&pool, actor, &external, &evidence, &target, &noop_witness)
+            .await
+            .unwrap();
+        let second_id = second.attempt_id();
+        let consumed = consume(&pool, second).await.unwrap();
+        crate::georef_transaction_sqlx::SqlxExecutionBoundary::new(pool.clone())
+            .admit_academic_once(consumed, &evidence, &target)
+            .await
+            .unwrap();
+        let noop_state: String = sqlx::query_scalar(
+            "SELECT state FROM georef_provisioning_attempts WHERE attempt_id=$1",
+        )
+        .bind(second_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(noop_state, "confirmed_noop");
+        let noop_markers: i64 = sqlx::query_scalar("SELECT count(*) FROM georef_provisioning_audit WHERE attempt_id=$1 AND event_type='noop_confirmed'")
+            .bind(second_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(noop_markers, 1);
+        let snapshot_after: serde_json::Value = sqlx::query_scalar("SELECT COALESCE(jsonb_agg(to_jsonb(s) ORDER BY admission_sequence),'[]'::jsonb) FROM georef_snapshots s")
+            .fetch_one(&pool).await.unwrap();
+        let geography_after: serde_json::Value = sqlx::query_scalar("SELECT jsonb_build_object('provinces',(SELECT COALESCE(jsonb_agg(to_jsonb(p) ORDER BY id),'[]'::jsonb) FROM geographic_provinces p),'localities',(SELECT COALESCE(jsonb_agg(to_jsonb(l) ORDER BY id),'[]'::jsonb) FROM geographic_localities l))")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(snapshot_after, snapshot_before);
+        assert_eq!(geography_after, geography_before);
+    }
 }
