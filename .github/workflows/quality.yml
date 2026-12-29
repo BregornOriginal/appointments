@@ -456,7 +456,7 @@ jobs:
 
           phase=compilation
           volume_baseline "$build"
-          if ! timeout --signal=TERM --kill-after=5s 900s docker run --name "$build" --label "$label" \
+          if timeout --signal=TERM --kill-after=5s 900s docker run --name "$build" --label "$label" \
             --user "$runner_uid:$runner_gid" --read-only --cap-drop ALL --security-opt no-new-privileges \
             --network "$edge" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/backend,dst=/workspace,readonly" \
@@ -465,8 +465,87 @@ jobs:
             -w /workspace -e HOME=/cargo-home -e CARGO_HOME=/cargo-home -e TMPDIR=/cargo-home/tmp -e CARGO_TARGET_DIR=/workspace/target \
             "$rust_id" cargo test --locked --test georef_cli_oauth --no-run --message-format=json \
             >"$work/cargo.json" 2>"$work/cargo.err"; then
-            echo 'focused_build_failed' >&3
-            exit 1
+            build_status=0
+          else
+            build_status=$?
+          fi
+          if (( build_status != 0 )); then
+            build_state=''
+            if build_identity_state="$(timeout --signal=TERM --kill-after=2s 10s docker inspect --format '{{index .Config.Labels "com.bookflow.oauth-run"}}|{{.State.Status}}' "$build" 2>>"$work/diagnostics.err")"; then
+              if [[ "$build_identity_state" == "$run_key|"* ]]; then
+                build_state="${build_identity_state#*|}"
+              fi
+            fi
+            echo "focused_build_failed status=$build_status" >&3
+            python3 - "$build_status" "$build_state" "$work/cargo.json" "$work/cargo.err" >&3 2>>"$work/diagnostics.err" <<'PY' || echo 'build_failure_category=unclassified basis=classifier_unavailable' >&3
+          import json
+          import sys
+
+          status = int(sys.argv[1])
+          state = sys.argv[2]
+          try:
+              with open(sys.argv[3], 'rb') as source:
+                  cargo_json = source.read(8 * 1024 * 1024)
+          except OSError:
+              cargo_json = b''
+          try:
+              with open(sys.argv[4], 'rb') as source:
+                  stderr = source.read(128 * 1024).decode('utf-8', errors='replace').lower()
+          except OSError:
+              stderr = ''
+
+          compiler_error = False
+          for line in cargo_json.splitlines():
+              try:
+                  entry = json.loads(line)
+              except (ValueError, UnicodeError):
+                  continue
+              if isinstance(entry, dict) and entry.get('reason') == 'compiler-message':
+                  message = entry.get('message')
+                  if isinstance(message, dict) and message.get('level') == 'error':
+                      compiler_error = True
+                      break
+
+          docker_error = stderr.startswith(('docker:', 'error response from daemon:'))
+          mount_or_permission = (
+              any(pattern in stderr for pattern in (
+                  'invalid mount config', 'error while creating mount source path',
+                  'read-only file system'))
+              or ('permission denied' in stderr and (
+                  docker_error or 'error: failed to create directory' in stderr)))
+          dependency_resolution = any(pattern in stderr for pattern in (
+              'error: failed to select a version for', 'error: failed to get',
+              'error: failed to download', 'error: no matching package named',
+              'error: failed to load source for a dependency'))
+          toolchain_initialization = any(pattern in stderr for pattern in (
+              'rustup could not choose a version', 'no default toolchain configured',
+              'toolchain is not installed'))
+
+          if status == 124:
+              category, basis = 'timeout', 'exit_status'
+          elif status == 137:
+              category, basis = 'killed_or_timeout', 'ambiguous_exit_status'
+          elif compiler_error and status not in (125, 126, 127):
+              category, basis = 'rust_compilation', 'cargo_structured'
+          elif mount_or_permission:
+              category, basis = 'mount_or_permission', 'stderr_heuristic'
+          elif dependency_resolution:
+              category, basis = 'dependency_resolution', 'stderr_heuristic'
+          elif toolchain_initialization:
+              category, basis = 'toolchain_initialization', 'stderr_heuristic'
+          elif status in (125, 126, 127) and stderr.startswith('timeout:'):
+              category, basis = 'supervisor_invocation', 'stderr_heuristic'
+          elif status == 125 and not state and docker_error:
+              category, basis = 'container_creation', 'docker_status_and_stderr_heuristic'
+          elif status in (125, 126, 127) and state == 'created':
+              category, basis = 'container_startup', 'docker_status_and_state_heuristic'
+          elif status in (125, 126, 127) and docker_error:
+              category, basis = 'container_startup_or_execution', 'docker_status_and_stderr_heuristic'
+          else:
+              category, basis = 'unclassified', 'insufficient_evidence'
+          print(f'build_failure_category={category} basis={basis}')
+          PY
+            exit "$build_status"
           fi
           record_volumes "$build"
           phase=artifact_validation

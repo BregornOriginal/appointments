@@ -87,7 +87,11 @@ fn checked_handoff() -> std::fs::File {
         .unwrap_or_else(|_| panic!("handoff_directory_missing"));
     assert!(directory.file_type().is_dir(), "handoff_directory_invalid");
     assert_eq!(directory.uid(), uid, "handoff_directory_owner_invalid");
-    assert_eq!(directory.mode() & 0o777, 0o700, "handoff_directory_mode_invalid");
+    assert_eq!(
+        directory.mode() & 0o777,
+        0o700,
+        "handoff_directory_mode_invalid"
+    );
     let metadata =
         std::fs::symlink_metadata(path).unwrap_or_else(|_| panic!("handoff_fifo_missing"));
     assert!(metadata.file_type().is_fifo(), "handoff_fifo_type_invalid");
@@ -98,11 +102,24 @@ fn checked_handoff() -> std::fs::File {
         .write(true)
         .open(path)
         .unwrap_or_else(|_| panic!("handoff_fifo_open_failed"));
-    let opened = file.metadata().unwrap_or_else(|_| panic!("handoff_descriptor_invalid"));
-    assert!(opened.file_type().is_fifo(), "handoff_descriptor_type_invalid");
-    assert_eq!((opened.dev(), opened.ino()), (metadata.dev(), metadata.ino()), "handoff_descriptor_replaced");
+    let opened = file
+        .metadata()
+        .unwrap_or_else(|_| panic!("handoff_descriptor_invalid"));
+    assert!(
+        opened.file_type().is_fifo(),
+        "handoff_descriptor_type_invalid"
+    );
+    assert_eq!(
+        (opened.dev(), opened.ino()),
+        (metadata.dev(), metadata.ino()),
+        "handoff_descriptor_replaced"
+    );
     assert_eq!(opened.uid(), uid, "handoff_descriptor_owner_invalid");
-    assert_eq!(opened.mode() & 0o777, 0o600, "handoff_descriptor_mode_invalid");
+    assert_eq!(
+        opened.mode() & 0o777,
+        0o600,
+        "handoff_descriptor_mode_invalid"
+    );
     file
 }
 
@@ -110,23 +127,38 @@ fn checked_handoff() -> std::fs::File {
 #[ignore = "requires disposable Keycloak and PostgreSQL in the focused Quality job"]
 async fn georef_cli_authenticates_with_real_keycloak() {
     assert_eq!(CLIENT_ID, "bookflow-georef-cli", "client_id_changed");
-    assert_eq!(CALLBACK, "http://127.0.0.1:18082/callback", "callback_changed");
+    assert_eq!(
+        CALLBACK, "http://127.0.0.1:18082/callback",
+        "callback_changed"
+    );
     let config = Config::from_env().unwrap_or_else(|_| panic!("oauth_configuration_unavailable"));
     assert_eq!(config.auth_issuer, ISSUER, "issuer_config_invalid");
-    assert_eq!(config.auth_audience, "bookflow-api", "audience_config_invalid");
-    assert_eq!(config.auth_discovery_url, DISCOVERY, "discovery_config_invalid");
+    assert_eq!(
+        config.auth_audience, "bookflow-api",
+        "audience_config_invalid"
+    );
+    assert_eq!(
+        config.auth_discovery_url, DISCOVERY,
+        "discovery_config_invalid"
+    );
     assert!(config.auth_allow_http, "http_config_invalid");
     assert_eq!(
         config.auth_allowed_jwks_origin.as_deref(),
         Some(INTERNAL_ORIGIN),
         "jwks_origin_config_invalid"
     );
-    assert!(!config.administrative_bootstrap.enabled, "bootstrap_must_be_disabled");
+    assert!(
+        !config.administrative_bootstrap.enabled,
+        "bootstrap_must_be_disabled"
+    );
     let database = std::env::var("OAUTH_EXPECTED_DATABASE")
         .unwrap_or_else(|_| panic!("database_name_missing"));
     let role =
         std::env::var("OAUTH_EXPECTED_ROLE").unwrap_or_else(|_| panic!("database_role_missing"));
-    assert!(database.starts_with("bookflow_oauth_"), "database_name_invalid");
+    assert!(
+        database.starts_with("bookflow_oauth_"),
+        "database_name_invalid"
+    );
     assert!(role.starts_with("bookflow_oauth_"), "database_role_invalid");
     let parsed = reqwest::Url::parse(&config.database_url)
         .unwrap_or_else(|_| panic!("database_url_invalid"));
@@ -134,16 +166,30 @@ async fn georef_cli_authenticates_with_real_keycloak() {
     assert_eq!(parsed.host_str(), Some("database"), "database_host_invalid");
     assert_eq!(parsed.port(), Some(5432), "database_port_invalid");
     assert_eq!(parsed.username(), role, "database_user_invalid");
-    assert_eq!(parsed.path(), format!("/{database}"), "database_path_invalid");
-    assert!(parsed.query().is_none() && parsed.fragment().is_none(), "database_url_invalid");
+    assert_eq!(
+        parsed.path(),
+        format!("/{database}"),
+        "database_path_invalid"
+    );
+    assert!(
+        parsed.query().is_none() && parsed.fragment().is_none(),
+        "database_url_invalid"
+    );
 
     let pool = PgPoolOptions::new()
         .max_connections(2)
         .connect(&config.database_url)
         .await
         .unwrap_or_else(|_| panic!("disposable_database_unavailable"));
-    let (actual_database, actual_role, version, owner, superuser, create_role, create_db):
-        (String, String, String, String, bool, bool, bool) = sqlx::query_as(
+    let (actual_database, actual_role, version, owner, superuser, create_role, create_db): (
+        String,
+        String,
+        String,
+        String,
+        bool,
+        bool,
+        bool,
+    ) = sqlx::query_as(
         "SELECT current_database(), current_user, current_setting('server_version_num'), \
          pg_get_userbyid(d.datdba), r.rolsuper, r.rolcreaterole, r.rolcreatedb \
          FROM pg_database d JOIN pg_roles r ON r.rolname=current_user \
@@ -156,7 +202,10 @@ async fn georef_cli_authenticates_with_real_keycloak() {
     assert_eq!(actual_role, role, "database_role_invalid");
     assert_eq!(owner, role, "database_owner_invalid");
     assert_eq!(version, "170012", "database_version_invalid");
-    assert!(!(superuser || create_role || create_db), "database_privileges_invalid");
+    assert!(
+        !(superuser || create_role || create_db),
+        "database_privileges_invalid"
+    );
     let initial_tables: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'",
     )
@@ -164,13 +213,15 @@ async fn georef_cli_authenticates_with_real_keycloak() {
     .await
     .unwrap_or_else(|_| panic!("initial_schema_unavailable"));
     assert_eq!(initial_tables, 0, "database_not_empty");
-    sqlx::migrate!().run(&pool).await.unwrap_or_else(|_| panic!("migration_failed"));
-    let (migration_count, migration_max, all_successful): (i64, i64, bool) = sqlx::query_as(
-        "SELECT count(*), max(version), bool_and(success) FROM _sqlx_migrations",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap_or_else(|_| panic!("migration_history_unavailable"));
+    sqlx::migrate!()
+        .run(&pool)
+        .await
+        .unwrap_or_else(|_| panic!("migration_failed"));
+    let (migration_count, migration_max, all_successful): (i64, i64, bool) =
+        sqlx::query_as("SELECT count(*), max(version), bool_and(success) FROM _sqlx_migrations")
+            .fetch_one(&pool)
+            .await
+            .unwrap_or_else(|_| panic!("migration_history_unavailable"));
     assert_eq!(migration_count, 20, "migration_count_invalid");
     assert_eq!(migration_max, 20, "migration_version_invalid");
     assert!(all_successful, "migration_history_invalid");
@@ -248,13 +299,23 @@ async fn georef_cli_authenticates_with_real_keycloak() {
             "auth_url_invalid"
         );
         let mut fifo = checked_handoff();
-        fifo.write_all(url.as_bytes()).unwrap_or_else(|_| panic!("handoff_write_failed"));
-        fifo.write_all(b"\n").unwrap_or_else(|_| panic!("handoff_write_failed"));
+        fifo.write_all(url.as_bytes())
+            .unwrap_or_else(|_| panic!("handoff_write_failed"));
+        fifo.write_all(b"\n")
+            .unwrap_or_else(|_| panic!("handoff_write_failed"));
     })
     .await
     .unwrap_or_else(|_| panic!("production_auth_failed"));
-    assert_eq!(result.0.external.issuer().as_str(), ISSUER, "mapped_issuer_invalid");
-    assert_eq!(result.0.external.subject().as_str(), SUBJECT, "mapped_subject_invalid");
+    assert_eq!(
+        result.0.external.issuer().as_str(),
+        ISSUER,
+        "mapped_issuer_invalid"
+    );
+    assert_eq!(
+        result.0.external.subject().as_str(),
+        SUBJECT,
+        "mapped_subject_invalid"
+    );
     assert_eq!(result.1.as_uuid(), local_user, "mapped_user_invalid");
 
     let after = protected_state(&pool).await;
