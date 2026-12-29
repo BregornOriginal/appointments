@@ -460,9 +460,9 @@ jobs:
             --user "$runner_uid:$runner_gid" --read-only --cap-drop ALL --security-opt no-new-privileges \
             --network "$edge" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/backend,dst=/workspace,readonly" \
-            --mount "type=bind,src=$work/target,dst=/workspace/target" \
+            --mount "type=bind,src=$work/target,dst=/build-target" \
             --mount "type=bind,src=$work/cargo-home,dst=/cargo-home" \
-            -w /workspace -e HOME=/cargo-home -e CARGO_HOME=/cargo-home -e TMPDIR=/cargo-home/tmp -e CARGO_TARGET_DIR=/workspace/target \
+            -w /workspace -e HOME=/cargo-home -e CARGO_HOME=/cargo-home -e TMPDIR=/cargo-home/tmp -e CARGO_TARGET_DIR=/build-target \
             "$rust_id" cargo test --locked --test georef_cli_oauth --no-run --message-format=json \
             >"$work/cargo.json" 2>"$work/cargo.err"; then
             build_status=0
@@ -521,6 +521,31 @@ jobs:
               'rustup could not choose a version', 'no default toolchain configured',
               'toolchain is not installed'))
 
+          detail = None
+          if mount_or_permission:
+              details = []
+              missing_source = ('invalid mount config for type "bind": '
+                                'bind source path does not exist') in stderr
+              if missing_source:
+                  details.append('missing_bind_source')
+              elif 'invalid mount config' in stderr:
+                  details.append('invalid_mount_spec')
+              if ('mounting ' in stderr and ' to rootfs ' in stderr
+                      and 'read-only file system' in stderr):
+                  details.append('readonly_during_mount_setup')
+              if 'permission denied' in stderr:
+                  details.append('permission_denied')
+              if 'oci runtime create failed' in stderr or 'runc create failed' in stderr:
+                  details.append('oci_runtime_initialization')
+              if len(details) > 1:
+                  detail = 'mount_or_permission_ambiguous'
+              elif details:
+                  detail = details[0]
+              elif docker_error:
+                  detail = 'docker_startup_unclassified'
+              else:
+                  detail = 'mount_or_permission_ambiguous'
+
           if status == 124:
               category, basis = 'timeout', 'exit_status'
           elif status == 137:
@@ -544,6 +569,8 @@ jobs:
           else:
               category, basis = 'unclassified', 'insufficient_evidence'
           print(f'build_failure_category={category} basis={basis}')
+          if category == 'mount_or_permission':
+              print(f'build_failure_detail={detail} basis=stderr_heuristic')
           PY
             exit "$build_status"
           fi

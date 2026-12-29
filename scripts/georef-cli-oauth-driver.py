@@ -375,7 +375,7 @@ def selected_artifact(path):
                 if target.get("name") == "georef_cli_oauth" and "test" in target.get("kind", []):
                     found.append(entry.get("executable"))
     require(len(found) == 1 and found[0], "test_artifact_ambiguous")
-    prefix = "/workspace/target/"
+    prefix = "/build-target/"
     require(found[0].startswith(prefix), "test_artifact_invalid")
     relative = found[0][len(prefix):]
     require(re.fullmatch(r"debug/deps/georef_cli_oauth-[a-zA-Z0-9]+", relative), "test_artifact_invalid")
