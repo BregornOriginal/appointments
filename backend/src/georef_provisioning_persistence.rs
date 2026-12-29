@@ -977,6 +977,27 @@ async fn lock_active_authority(
     Ok(())
 }
 
+/// Preliminary CLI check; issuance and consumption repeat this coordinated
+/// authority decision in their own transactions.
+pub(crate) async fn verify_active_operator(
+    pool: &PgPool,
+    actor: UserId,
+    external: &ExternalIdentity,
+) -> Result<(), ProvisioningError> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|_| ProvisioningError::Database)?;
+    lock_active_authority(&mut tx, actor).await?;
+    let linked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM user_auth_identities WHERE user_id=$1 AND issuer=$2 AND subject=$3)")
+        .bind(actor.as_uuid()).bind(external.issuer().as_str()).bind(external.subject().as_str())
+        .fetch_one(&mut *tx).await.map_err(|_| ProvisioningError::Database)?;
+    if !linked {
+        return Err(ProvisioningError::Forbidden);
+    }
+    tx.rollback().await.map_err(|_| ProvisioningError::Database)
+}
+
 pub async fn issue(
     pool: &PgPool,
     actor: UserId,

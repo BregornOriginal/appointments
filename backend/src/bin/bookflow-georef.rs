@@ -1,9 +1,245 @@
 use bookflow_backend::geographic::{
     GeographicLocality, GeographicProvince, LocalityId, ProvinceId,
 };
+use bookflow_backend::{
+    auth::{AuthConfig, JwksProvider},
+    config::Config,
+    georef_operational_cli::{self, OperationalFailure, OperationalOutcome, OperationalRequest},
+    identity::PostgresIdentityRepository,
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::{collections::HashMap, path::Path, sync::Arc};
+use uuid::Uuid;
+
+const APPROVED_TARGET: &str = "bookflow-demo";
+const APPROVED_SNAPSHOT: &str = "georef-v2.0-2026-12-16";
+const USAGE: &str = "usage: bookflow-georef provision <plan|apply|reconcile> --target bookflow-demo --snapshot georef-v2.0-2026-12-16 [--confirm-target bookflow-demo --confirm-snapshot georef-v2.0-2026-12-16 | --attempt-id UUID]";
+
+#[derive(Debug, PartialEq, Eq)]
+enum ProvisionCommand {
+    Plan,
+    Apply,
+    Reconcile(Uuid),
+}
+
+fn parse_provision(args: &[String]) -> Result<ProvisionCommand, &'static str> {
+    if args.len() == 2 && args[1] == "--help" {
+        return Err(USAGE);
+    }
+    if args.len() < 6 || args.first().map(String::as_str) != Some("provision") {
+        return Err(USAGE);
+    }
+    let mut target = None;
+    let mut snapshot = None;
+    let mut confirmed_target = None;
+    let mut confirmed_snapshot = None;
+    let mut attempt = None;
+    let mut index = 2;
+    while index < args.len() {
+        if index + 1 >= args.len() {
+            return Err(USAGE);
+        }
+        let slot = match args[index].as_str() {
+            "--target" => &mut target,
+            "--snapshot" => &mut snapshot,
+            "--confirm-target" => &mut confirmed_target,
+            "--confirm-snapshot" => &mut confirmed_snapshot,
+            "--attempt-id" => &mut attempt,
+            _ => return Err(USAGE),
+        };
+        if slot.replace(args[index + 1].clone()).is_some() {
+            return Err(USAGE);
+        }
+        index += 2;
+    }
+    if target.as_deref() != Some(APPROVED_TARGET) || snapshot.as_deref() != Some(APPROVED_SNAPSHOT)
+    {
+        return Err(USAGE);
+    }
+    match args[1].as_str() {
+        "plan"
+            if confirmed_target.is_none() && confirmed_snapshot.is_none() && attempt.is_none() =>
+        {
+            Ok(ProvisionCommand::Plan)
+        }
+        "apply"
+            if confirmed_target.as_deref() == Some(APPROVED_TARGET)
+                && confirmed_snapshot.as_deref() == Some(APPROVED_SNAPSHOT)
+                && attempt.is_none() =>
+        {
+            Ok(ProvisionCommand::Apply)
+        }
+        "reconcile" if confirmed_target.is_none() && confirmed_snapshot.is_none() => {
+            let id = attempt.ok_or(USAGE)?.parse::<Uuid>().map_err(|_| USAGE)?;
+            if id.is_nil() {
+                return Err(USAGE);
+            }
+            Ok(ProvisionCommand::Reconcile(id))
+        }
+        _ => Err(USAGE),
+    }
+}
+
+fn supported_help(args: &[String]) -> bool {
+    (args.len() == 2 && args[0] == "provision" && args[1] == "--help")
+        || (args.len() == 3
+            && args[0] == "provision"
+            && matches!(args[1].as_str(), "plan" | "apply" | "reconcile")
+            && args[2] == "--help")
+}
+
+fn exit_code(result: &Result<OperationalOutcome, OperationalFailure>) -> i32 {
+    match result {
+        Ok(
+            OperationalOutcome::PlanValidated { .. }
+            | OperationalOutcome::AdmissionCommitted
+            | OperationalOutcome::AdmissionNoOp
+            | OperationalOutcome::RecoveryCommitted
+            | OperationalOutcome::RecoveryNoOp
+            | OperationalOutcome::RecoveryNotCommitted,
+        ) => 0,
+        Ok(OperationalOutcome::RecoveryInconclusive) | Err(OperationalFailure::Inconclusive) => 4,
+        Err(
+            OperationalFailure::InvalidInput
+            | OperationalFailure::Evidence
+            | OperationalFailure::Target,
+        ) => 2,
+        Err(OperationalFailure::Authentication | OperationalFailure::Authorization) => 3,
+        Err(
+            OperationalFailure::IssuanceUnresolved
+            | OperationalFailure::ConsumptionUncertain { .. }
+            | OperationalFailure::DispatchUncertain { .. }
+            | OperationalFailure::ReconciliationUncertain { .. },
+        ) => 5,
+        Err(OperationalFailure::Technical) => 6,
+    }
+}
+
+fn failure_message(error: &OperationalFailure) -> String {
+    match error {
+        OperationalFailure::ConsumptionUncertain { attempt_id } =>
+            format!("outcome=consumption_uncertain attempt_id={attempt_id}; obtain authorized ledger-state review; do not reconcile or redispatch automatically"),
+        OperationalFailure::DispatchUncertain { attempt_id } =>
+            format!("outcome=dispatch_uncertain attempt_id={attempt_id}; run provision reconcile with fresh authentication"),
+        OperationalFailure::ReconciliationUncertain { attempt_id } =>
+            format!("outcome=reconciliation_uncertain attempt_id={attempt_id}; retain identifier and initiate a separate authenticated observation"),
+        OperationalFailure::IssuanceUnresolved =>
+            "outcome=issuance_unresolved; no confirmed attempt identifier is available; stop and obtain authorized ledger review before any new apply".into(),
+        OperationalFailure::InvalidInput => "outcome=invalid_input".into(),
+        OperationalFailure::Evidence => "outcome=invalid_evidence".into(),
+        OperationalFailure::Target => "outcome=invalid_target".into(),
+        OperationalFailure::Authentication => "outcome=authentication_rejected".into(),
+        OperationalFailure::Authorization => "outcome=authorization_rejected".into(),
+        OperationalFailure::Inconclusive => "outcome=inconclusive".into(),
+        OperationalFailure::Technical => "outcome=technical_failure".into(),
+    }
+}
+
+async fn run_provision(args: &[String]) -> i32 {
+    if supported_help(args) {
+        println!("{USAGE}");
+        return 0;
+    }
+    let command = match parse_provision(args) {
+        Ok(command) => command,
+        Err(message) => {
+            eprintln!("{message}");
+            return 2;
+        }
+    };
+    let database_url = match std::env::var("DATABASE_URL") {
+        Ok(url) => url,
+        Err(_) => {
+            eprintln!("approved target configuration unavailable");
+            return 6;
+        }
+    };
+    let root = std::env::var("BOOKFLOW_GEOREF_DIR").unwrap_or_else(|_| "data/georef".into());
+    let pool = match PgPoolOptions::new()
+        .max_connections(3)
+        .connect(&database_url)
+        .await
+    {
+        Ok(pool) => pool,
+        Err(_) => {
+            eprintln!("approved target connection unavailable");
+            return 6;
+        }
+    };
+    let request = OperationalRequest {
+        pool: &pool,
+        root: Path::new(&root),
+        alias: APPROVED_TARGET,
+        snapshot: APPROVED_SNAPSHOT,
+        database_url: &database_url,
+    };
+    let result = if matches!(command, ProvisionCommand::Plan) {
+        georef_operational_cli::plan(
+            &pool,
+            Path::new(&root),
+            APPROVED_TARGET,
+            APPROVED_SNAPSHOT,
+            &database_url,
+        )
+        .await
+    } else {
+        let config = match Config::from_env() {
+            Ok(config) => config,
+            Err(_) => {
+                eprintln!("required authentication configuration is unavailable");
+                return 6;
+            }
+        };
+        let provider = match JwksProvider::new(
+            config.auth_discovery_url.clone(),
+            config.auth_issuer.clone(),
+            config.auth_allow_http,
+            config.auth_allowed_jwks_origin.clone(),
+        ) {
+            Ok(provider) => provider,
+            Err(_) => {
+                eprintln!("authentication configuration is invalid");
+                return 6;
+            }
+        };
+        let auth = AuthConfig {
+            keys: Arc::new(HashMap::new()),
+            issuer: config.auth_issuer,
+            audience: config.auth_audience,
+            discovery_url: config.auth_discovery_url,
+            provider: Some(Arc::new(provider)),
+            auth_allow_http: config.auth_allow_http,
+            auth_allowed_jwks_origin: config.auth_allowed_jwks_origin,
+        };
+        let identities = PostgresIdentityRepository::new(pool.clone());
+        let display = |url: &str| println!("Open in a host browser: {url}");
+        match command {
+            ProvisionCommand::Apply => {
+                georef_operational_cli::apply(&request, &auth, &identities, display, |id| {
+                    println!("attempt_id={id}")
+                })
+                .await
+            }
+            ProvisionCommand::Reconcile(id) => {
+                georef_operational_cli::reconcile(&request, id, &auth, &identities, display).await
+            }
+            ProvisionCommand::Plan => unreachable!(),
+        }
+    };
+    match &result {
+        Ok(OperationalOutcome::PlanValidated {
+            active_snapshot_id,
+            maximum_sequence,
+        }) => println!(
+            "outcome=PlanValidated target={APPROVED_TARGET} snapshot={APPROVED_SNAPSHOT} schema=1 artifacts=validated provinces=24 localities=4028 active_snapshot={active_snapshot_id:?} maximum_sequence={maximum_sequence:?} authorization=none"
+        ),
+        Ok(outcome) => println!("outcome={outcome:?}"),
+        Err(error) => eprintln!("{}", failure_message(error)),
+    }
+    exit_code(&result)
+}
 
 #[derive(Debug, Deserialize)]
 struct Manifest {
@@ -40,6 +276,9 @@ struct LocalityRecord {
 #[tokio::main]
 async fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("provision") {
+        std::process::exit(run_provision(&args).await);
+    }
     if args.len() != 1 || args[0] != "import" {
         return Err("usage: bookflow-georef import".into());
     }
@@ -193,6 +432,162 @@ async fn import_snapshot(
 #[cfg(test)]
 mod tests {
     use super::sha256_hex;
+
+    #[test]
+    fn provision_commands_require_exact_arguments_and_confirmation() {
+        use super::{APPROVED_SNAPSHOT, ProvisionCommand, parse_provision};
+        let base = [
+            "provision",
+            "plan",
+            "--target",
+            "bookflow-demo",
+            "--snapshot",
+            APPROVED_SNAPSHOT,
+        ];
+        let args = |items: &[&str]| {
+            items
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(parse_provision(&args(&base)), Ok(ProvisionCommand::Plan));
+        let mut apply = base;
+        apply[1] = "apply";
+        assert!(parse_provision(&args(&apply)).is_err());
+        let mut confirmed = args(&apply);
+        confirmed.extend(args(&[
+            "--confirm-target",
+            "bookflow-demo",
+            "--confirm-snapshot",
+            APPROVED_SNAPSHOT,
+        ]));
+        assert_eq!(parse_provision(&confirmed), Ok(ProvisionCommand::Apply));
+        confirmed[7] = "other".into();
+        assert!(parse_provision(&confirmed).is_err());
+        let mut duplicate = args(&base);
+        duplicate.extend(args(&["--target", "bookflow-demo"]));
+        assert!(parse_provision(&duplicate).is_err());
+        let mut unknown = args(&base);
+        unknown.extend(args(&["--yes", "true"]));
+        assert!(parse_provision(&unknown).is_err());
+        let mut conflicting = args(&base);
+        conflicting.extend(args(&[
+            "--attempt-id",
+            "f6a94fbf-78f2-4dfb-bb0a-aa1904bfed6c",
+        ]));
+        assert!(parse_provision(&conflicting).is_err());
+        let mut reconcile = args(&base);
+        reconcile[1] = "reconcile".into();
+        reconcile.extend(args(&[
+            "--attempt-id",
+            "f6a94fbf-78f2-4dfb-bb0a-aa1904bfed6c",
+        ]));
+        assert!(matches!(
+            parse_provision(&reconcile),
+            Ok(ProvisionCommand::Reconcile(_))
+        ));
+        reconcile[7] = "not-a-uuid".into();
+        assert!(parse_provision(&reconcile).is_err());
+        reconcile[7] = uuid::Uuid::nil().to_string();
+        assert!(parse_provision(&reconcile).is_err());
+        assert!(parse_provision(&args(&["provision", "unknown"])).is_err());
+        assert!(
+            parse_provision(&args(&[
+                "provision",
+                "plan",
+                "--target",
+                "other",
+                "--snapshot",
+                APPROVED_SNAPSHOT
+            ]))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn help_is_only_successful_for_supported_subcommands() {
+        use super::supported_help;
+        let arguments = |items: &[&str]| {
+            items
+                .iter()
+                .map(|item| (*item).to_owned())
+                .collect::<Vec<_>>()
+        };
+        for items in [
+            vec!["provision", "--help"],
+            vec!["provision", "plan", "--help"],
+            vec!["provision", "apply", "--help"],
+            vec!["provision", "reconcile", "--help"],
+        ] {
+            assert!(supported_help(&arguments(&items)));
+        }
+        assert!(!supported_help(&arguments(&[
+            "provision",
+            "unknown",
+            "--help"
+        ])));
+        assert!(!supported_help(&arguments(&[
+            "provision",
+            "apply",
+            "--help",
+            "--target",
+            "bookflow-demo"
+        ])));
+    }
+
+    #[test]
+    fn provision_exit_statuses_are_distinct() {
+        use super::{OperationalFailure, OperationalOutcome, exit_code};
+        assert_eq!(
+            exit_code(&Ok(OperationalOutcome::PlanValidated {
+                active_snapshot_id: None,
+                maximum_sequence: None
+            })),
+            0
+        );
+        assert_eq!(exit_code(&Ok(OperationalOutcome::AdmissionNoOp)), 0);
+        assert_eq!(exit_code(&Ok(OperationalOutcome::RecoveryInconclusive)), 4);
+        assert_eq!(exit_code(&Err(OperationalFailure::Authentication)), 3);
+        assert_eq!(exit_code(&Err(OperationalFailure::Evidence)), 2);
+        assert_eq!(
+            exit_code(&Err(OperationalFailure::DispatchUncertain {
+                attempt_id: uuid::Uuid::new_v4()
+            })),
+            5
+        );
+        assert_eq!(exit_code(&Err(OperationalFailure::Technical)), 6);
+        assert_eq!(exit_code(&Err(OperationalFailure::IssuanceUnresolved)), 5);
+    }
+
+    #[test]
+    fn operational_diagnostics_never_echo_sensitive_values() {
+        use super::{OperationalFailure, failure_message};
+        let sentinel_values = [
+            "access-token-sentinel",
+            "refresh-token-sentinel",
+            "authorization-code-sentinel",
+            "pkce-verifier-sentinel",
+            "database-password-sentinel",
+            "postgres://bookflow:database-password-sentinel@database/bookflow",
+        ];
+        let errors = [
+            OperationalFailure::Authentication,
+            OperationalFailure::Authorization,
+            OperationalFailure::Evidence,
+            OperationalFailure::Target,
+            OperationalFailure::IssuanceUnresolved,
+            OperationalFailure::Technical,
+            OperationalFailure::DispatchUncertain {
+                attempt_id: uuid::Uuid::new_v4(),
+            },
+        ];
+        for error in errors {
+            let emitted = failure_message(&error);
+            for sensitive in sentinel_values {
+                assert!(!emitted.contains(sensitive));
+            }
+        }
+    }
 
     #[test]
     fn operational_import_is_fail_closed_until_t007() {

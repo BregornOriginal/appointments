@@ -28,7 +28,7 @@ use crate::georef_lifecycle::{
 };
 use crate::georef_provisioning_persistence::{
     self, ConsumedAttempt, LocalTarget, ProvisioningError, RecoveryClassification,
-    RecoveryExecutor, ValidatedAttemptContext,
+    RecoveryExecutor, StateWitness, ValidatedAttemptContext,
 };
 use crate::georef_transaction::{
     AcademicSuccessOutcome, AdmissionResult, BeginResult, CandidateIdentity, CommitResult,
@@ -59,6 +59,80 @@ pub(crate) struct SqlxTechnicalDriver {
     pool: PgPool,
     connection: Option<PoolConnection<Postgres>>,
     cancellation_requested: Arc<AtomicBool>,
+}
+
+/// Captures a complete witness through the T-007 locked state loader without
+/// issuing a capability or writing geography.
+pub(crate) async fn capture_academic_witness(
+    pool: PgPool,
+    evidence: &ApprovedAcademicBaselineEvidence,
+) -> Result<StateWitness, ProvisioningError> {
+    let mut driver = SqlxTechnicalDriver::new(pool);
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    driver
+        .acquire_connection(deadline)
+        .await
+        .map_err(|_| ProvisioningError::Database)?;
+    if !matches!(driver.begin(deadline).await, BeginResult::Started) {
+        let _ = driver.dispose_connection(deadline).await;
+        return Err(ProvisioningError::Database);
+    }
+    let result = async {
+        driver
+            .set_transaction_settings(deadline)
+            .await
+            .map_err(|_| ProvisioningError::Database)?;
+        driver
+            .advisory_lock(deadline)
+            .await
+            .map_err(|_| ProvisioningError::Database)?;
+        driver
+            .singleton_row_lock(deadline)
+            .await
+            .map_err(|_| ProvisioningError::Database)?;
+        let state = driver
+            .load_persisted_state(deadline)
+            .await
+            .map_err(|_| ProvisioningError::Database)?;
+        let candidate = evidence.candidate();
+        let identity = CandidateIdentity::from_candidate(candidate);
+        let authorization = crate::georef_admission::Authorization {
+            snapshot_id: identity.snapshot_id().to_owned(),
+            schema_version: identity.schema_version(),
+            provinces_sha256: identity.provinces_sha256().to_owned(),
+            localities_sha256: identity.localities_sha256().to_owned(),
+            expected_active_snapshot_id: state.catalog().active_snapshot_id().map(str::to_owned),
+        };
+        let decision = crate::georef_admission::decide(candidate, &authorization, state.catalog())
+            .map_err(|_| ProvisioningError::Witness)?;
+        let plan = crate::georef_lifecycle::plan_lifecycle(candidate, state.persisted(), &decision)
+            .map_err(|_| ProvisioningError::Witness)?;
+        let post_inventory =
+            crate::georef_lifecycle::expected_inventory_after_plan(&plan, state.persisted());
+        let post_geography = crate::georef_transaction::expected_geographic_state_after_plan(
+            candidate,
+            state.persisted(),
+            &plan,
+            evidence.admission_source(),
+        );
+        StateWitness::from_locked_observation(
+            identity,
+            state.catalog().active_snapshot_id().map(str::to_owned),
+            state.max_admission_sequence(),
+            state.catalog().inventory().clone(),
+            state.geographic_state().clone(),
+            post_inventory,
+            post_geography,
+            matches!(decision, crate::georef_admission::AdmissionDecision::NoOp),
+        )
+    }
+    .await;
+    let rollback = driver.rollback(deadline).await;
+    let disposal = driver.dispose_connection(deadline).await;
+    if rollback.is_err() || disposal.is_err() {
+        return Err(ProvisioningError::Database);
+    }
+    result
 }
 
 /// A single-use production execution boundary. Its future owns the driver

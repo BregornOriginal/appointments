@@ -22,6 +22,7 @@ pub mod georef_authorization;
 pub mod georef_cli_auth;
 pub mod georef_lifecycle;
 pub mod georef_normalization;
+pub mod georef_operational_cli;
 pub mod georef_provisioning_persistence;
 pub mod georef_transaction;
 pub mod georef_transaction_sqlx;

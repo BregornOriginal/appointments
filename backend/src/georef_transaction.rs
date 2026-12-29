@@ -685,7 +685,7 @@ fn geographic_state_from_persisted(persisted: &PersistedCatalog) -> GeographicSt
     }
 }
 
-fn expected_geographic_state_after_plan(
+pub(crate) fn expected_geographic_state_after_plan(
     candidate: &ValidatedCandidate,
     persisted: &PersistedCatalog,
     plan: &LifecyclePlan,
