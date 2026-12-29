@@ -1,6 +1,6 @@
 # M7 operational geographic provisioning
 
-Status: approved architecture D01–D18; implementation is staged. This document governs the local academic/demo operation only. M7-R3-A builds trust and persistence foundations. Geographic dispatch remains disabled until separately authorized M7-R3-B integration and review.
+Status: approved architecture D01–D19; implementation is staged. This document governs the local academic/demo operation only. M7-R3-A builds trust and persistence foundations. Geographic dispatch remains subject to separate integration and review.
 
 ## Decisions and boundaries
 
@@ -15,6 +15,7 @@ Status: approved architecture D01–D18; implementation is staged. This document
 | D08, D15 | Repeatable existing/new local environment procedure; verify the target before issuance and dispatch. |
 | D17 | Temporary one-off CLI container on `bookflow` and `edge`, callback bound to host `127.0.0.1:18082`; resident backend remains on `bookflow` only. |
 | D18 | The local academic admission-domain geographic source is the internal, deterministic `local_academic_baseline`; it does not assert official acquisition provenance or resolve D-SRC-001, BF-M7-005 or BF-M7-008. Official source semantics remain unchanged. |
+| D19 | Recovery requires a freshly authenticated, locally mapped executor with active global administrator authority. The executor may differ from the original attempt actor; the original actor's current authority is not required. Attempt `actor_user_id` and reconciliation audit `actor_user_id` retain original attribution. Every new reconciliation audit event includes `event_data.recovery_executor_user_id` from the validated executor. Application validation enforces this metadata; 0020 is unchanged. Missing or inconsistent attribution prevents outcome persistence. Never impersonate the original actor or accept caller-supplied executor metadata. |
 
 The approved snapshot is `georef-v2.0-2026-12-16`, schema 1, with 24 provinces and 4,028 localities. SHA-256 values are `fd32bf1cb377447e66992934b1c2deae1e965c83ff5ac4095183e63b8d51e581` for `manifest.json`, `c774bbad458f88bd6c6ae363f19252f63f101605f6c218488d8cea30f94fb199` for `provinces.json`, and `c0b40ab493b4220fc450038a3f108e706a1fda3b71fcc16b6919ab8608994242` for `localities.json`. Verification compares exact bytes with these independent values and then calls `validate_candidate` using the same retained bytes. Academic evidence is restricted to operation `local_academic_provision` and the approved local target. The existing six-entry raw/provenance official evidence contract is unchanged; BF-M7-005, BF-M7-008 and D-SRC-001 Option C remain open.
 

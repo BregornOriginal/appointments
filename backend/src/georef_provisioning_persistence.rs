@@ -5,14 +5,16 @@ use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use crate::{
+    auth::AuthConfig,
     georef_academic_evidence::{ApprovedAcademicBaselineEvidence, MANIFEST_SHA256, OPERATION},
     georef_admission::LocalityInventory,
     georef_authorization::LocalAcademicAuthorization,
+    georef_cli_auth::{self, CliAuthError},
     georef_transaction::{
         AcademicSuccessOutcome, CandidateIdentity, GeographicState, LockedPersistedState,
     },
     georef_validation::{INITIAL_LOCALITIES_SHA256, INITIAL_PROVINCES_SHA256, INITIAL_SNAPSHOT_ID},
-    identity::{ExternalIdentity, UserId},
+    identity::{ExternalIdentity, IdentityRepository, UserId},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -27,6 +29,56 @@ pub enum ProvisioningError {
     Database,
     #[error("reconciliation witness is invalid")]
     Witness,
+}
+
+/// Only CLI authentication can construct this recovery identity. Its database
+/// authority and mapping are checked again while holding M5 coordination locks.
+pub(crate) struct RecoveryExecutor {
+    user_id: UserId,
+    external: ExternalIdentity,
+}
+
+pub(crate) async fn authenticate_recovery_executor(
+    config: &AuthConfig,
+    identities: &dyn IdentityRepository,
+    display_authorization_url: impl FnOnce(&str),
+) -> Result<RecoveryExecutor, CliAuthError> {
+    let (identity, user_id) =
+        georef_cli_auth::authenticate(config, identities, display_authorization_url).await?;
+    Ok(RecoveryExecutor {
+        user_id,
+        external: identity.external,
+    })
+}
+
+pub(crate) async fn lock_recovery_executor(
+    connection: &mut PgConnection,
+    executor: &RecoveryExecutor,
+) -> Result<(), ProvisioningError> {
+    let coordinated: Option<String> = sqlx::query_scalar("SELECT coordination_key FROM platform_authority_coordination WHERE coordination_key='global' FOR UPDATE")
+        .fetch_optional(&mut *connection).await.map_err(|_| ProvisioningError::Database)?;
+    if coordinated.is_none() {
+        return Err(ProvisioningError::Database);
+    }
+    let linked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM user_auth_identities WHERE user_id=$1 AND issuer=$2 AND subject=$3)")
+        .bind(executor.user_id.as_uuid())
+        .bind(executor.external.issuer().as_str())
+        .bind(executor.external.subject().as_str())
+        .fetch_one(&mut *connection).await.map_err(|_| ProvisioningError::Database)?;
+    if !linked {
+        return Err(ProvisioningError::Forbidden);
+    }
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status::text FROM global_administrators WHERE user_id=$1 FOR UPDATE",
+    )
+    .bind(executor.user_id.as_uuid())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| ProvisioningError::Database)?;
+    if status.as_deref() != Some("active") {
+        return Err(ProvisioningError::Forbidden);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -510,41 +562,55 @@ impl ConsumedAttempt {
 /// A read-only restart view; it cannot authorize dispatch or reconciliation.
 pub(crate) struct RecoveredAttempt {
     attempt_id: Uuid,
+    capability_id: Uuid,
+    original_actor: Uuid,
+    correlation_id: Uuid,
+    evidence_class: String,
+    evidence_id: String,
     state: String,
     witness: StateWitness,
 }
 
-#[allow(dead_code)] // M7-R3-B consumes this read-only recovery context.
 impl RecoveredAttempt {
-    pub fn attempt_id(&self) -> Uuid {
-        self.attempt_id
-    }
     pub fn state(&self) -> &str {
         &self.state
     }
     pub fn witness(&self) -> &StateWitness {
         &self.witness
     }
+    fn evidence_id(&self) -> &str {
+        &self.evidence_id
+    }
 }
 
-#[allow(dead_code)] // M7-R3-B performs the authenticated reconciliation call.
 pub(crate) async fn load_for_recovery(
-    pool: &PgPool,
+    connection: &mut PgConnection,
     attempt_id: Uuid,
-    actor: UserId,
     evidence: &ApprovedAcademicBaselineEvidence,
     target: &LocalTarget,
 ) -> Result<RecoveredAttempt, ProvisioningError> {
-    let descriptor = target.verify(pool).await?;
     let approval = LocalAcademicAuthorization::from_verified_evidence(evidence);
     if approval.target() != target.alias {
         return Err(ProvisioningError::Target);
     }
-    let row = sqlx::query("SELECT actor_user_id,operation,environment,target_descriptor,evidence_class,approval_reference,snapshot_id,schema_version,manifest_sha256,provinces_sha256,localities_sha256,province_count,locality_count,witness_version,pre_state,expected_post_state,exact_active_noop,state FROM georef_provisioning_attempts WHERE attempt_id=$1")
-        .bind(attempt_id).fetch_optional(pool).await.map_err(|_| ProvisioningError::Database)?
+    let row = sqlx::query("SELECT capability_id,actor_user_id,external_issuer,external_subject,correlation_id,operation,environment,target_descriptor,evidence_class,approval_reference,snapshot_id,schema_version,manifest_sha256,provinces_sha256,localities_sha256,province_count,locality_count,expected_active_snapshot_id,expected_max_sequence,witness_version,pre_state,expected_post_state,exact_active_noop,state FROM georef_provisioning_attempts WHERE attempt_id=$1 FOR UPDATE")
+        .bind(attempt_id).fetch_optional(&mut *connection).await.map_err(|_| ProvisioningError::Database)?
         .ok_or(ProvisioningError::Unavailable)?;
+    let descriptor = target.verify_connection(connection).await?;
+    let capability_id: Uuid = row
+        .try_get("capability_id")
+        .map_err(|_| ProvisioningError::Database)?;
     let actor_id: Uuid = row
         .try_get("actor_user_id")
+        .map_err(|_| ProvisioningError::Database)?;
+    let correlation_id: Uuid = row
+        .try_get("correlation_id")
+        .map_err(|_| ProvisioningError::Database)?;
+    let issuer: String = row
+        .try_get("external_issuer")
+        .map_err(|_| ProvisioningError::Database)?;
+    let subject: String = row
+        .try_get("external_subject")
         .map_err(|_| ProvisioningError::Database)?;
     let operation: String = row
         .try_get("operation")
@@ -588,7 +654,11 @@ pub(crate) async fn load_for_recovery(
     let no_op: bool = row
         .try_get("exact_active_noop")
         .map_err(|_| ProvisioningError::Database)?;
-    if actor_id != actor.as_uuid()
+    if capability_id.is_nil()
+        || correlation_id.is_nil()
+        || actor_id.is_nil()
+        || issuer.trim().is_empty()
+        || subject.trim().is_empty()
         || operation != OPERATION
         || environment != target.alias
         || stored_target != descriptor
@@ -612,16 +682,239 @@ pub(crate) async fn load_for_recovery(
         .try_get("expected_post_state")
         .map_err(|_| ProvisioningError::Database)?;
     let witness = StateWitness::decode_parts_bound(pre, post, approval.candidate())?;
-    if witness.exact_active_noop != no_op {
+    let expected_active: Option<String> = row
+        .try_get("expected_active_snapshot_id")
+        .map_err(|_| ProvisioningError::Database)?;
+    let expected_max: Option<i64> = row
+        .try_get("expected_max_sequence")
+        .map_err(|_| ProvisioningError::Database)?;
+    if witness.exact_active_noop != no_op
+        || witness.pre_active_snapshot_id != expected_active
+        || witness.pre_max_sequence != expected_max
+    {
         return Err(ProvisioningError::Witness);
+    }
+    let state: String = row
+        .try_get("state")
+        .map_err(|_| ProvisioningError::Database)?;
+    if !matches!(
+        state.as_str(),
+        "consumed"
+            | "reconciliation_required"
+            | "inconclusive"
+            | "confirmed_committed"
+            | "confirmed_noop"
+            | "confirmed_not_committed"
+            | "reconciled_committed"
+            | "reconciled_not_committed"
+    ) {
+        return Err(ProvisioningError::Unavailable);
     }
     Ok(RecoveredAttempt {
         attempt_id,
-        state: row
-            .try_get("state")
-            .map_err(|_| ProvisioningError::Database)?,
+        capability_id,
+        original_actor: actor_id,
+        correlation_id,
+        evidence_class,
+        evidence_id: approval.evidence_id().to_owned(),
+        state,
         witness,
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecoveryClassification {
+    ConfirmedCommit,
+    ConfirmedNoOp,
+    ConfirmedNotCommitted,
+    Inconclusive,
+}
+
+/// Observe correlated immutable audit rows on the same locked connection.
+pub(crate) async fn recovery_success_marker(
+    connection: &mut PgConnection,
+    attempt: &RecoveredAttempt,
+) -> Result<Option<String>, ProvisioningError> {
+    let rows = sqlx::query("SELECT event_type,actor_user_id,correlation_id,evidence_class,event_data FROM georef_provisioning_audit WHERE attempt_id=$1 ORDER BY event_id")
+        .bind(attempt.attempt_id).fetch_all(&mut *connection).await.map_err(|_| ProvisioningError::Database)?;
+    let mut issued = 0;
+    let mut consumed = 0;
+    let mut marker = None;
+    for row in rows {
+        let kind: String = row
+            .try_get("event_type")
+            .map_err(|_| ProvisioningError::Database)?;
+        let actor: Option<Uuid> = row
+            .try_get("actor_user_id")
+            .map_err(|_| ProvisioningError::Database)?;
+        let correlation: Uuid = row
+            .try_get("correlation_id")
+            .map_err(|_| ProvisioningError::Database)?;
+        let evidence_class: String = row
+            .try_get("evidence_class")
+            .map_err(|_| ProvisioningError::Database)?;
+        let data: serde_json::Value = row
+            .try_get("event_data")
+            .map_err(|_| ProvisioningError::Database)?;
+        if actor != Some(attempt.original_actor)
+            || correlation != attempt.correlation_id
+            || evidence_class != attempt.evidence_class
+        {
+            return Err(ProvisioningError::Witness);
+        }
+        match kind.as_str() {
+            "issued" => {
+                issued += 1;
+                if data.get("evidence_id").and_then(serde_json::Value::as_str)
+                    != Some(attempt.evidence_id())
+                {
+                    return Err(ProvisioningError::Witness);
+                }
+            }
+            "consumed" => consumed += 1,
+            "commit_confirmed" | "noop_confirmed" => {
+                if marker.is_some()
+                    || data.get("evidence_id").and_then(serde_json::Value::as_str)
+                        != Some(attempt.evidence_id())
+                {
+                    return Err(ProvisioningError::Witness);
+                }
+                marker = Some(kind);
+            }
+            _ => {}
+        }
+    }
+    if issued != 1 || consumed != 1 {
+        return Err(ProvisioningError::Witness);
+    }
+    Ok(marker)
+}
+
+pub(crate) fn classify_recovery(
+    attempt: &RecoveredAttempt,
+    marker: Option<&str>,
+    state: &LockedPersistedState,
+) -> RecoveryClassification {
+    let marker_consistent = match attempt.state() {
+        "confirmed_committed" => marker == Some("commit_confirmed"),
+        "confirmed_noop" => marker == Some("noop_confirmed"),
+        "consumed"
+        | "reconciliation_required"
+        | "inconclusive"
+        | "confirmed_not_committed"
+        | "reconciled_not_committed" => marker.is_none(),
+        _ => false,
+    };
+    if !marker_consistent {
+        return RecoveryClassification::Inconclusive;
+    }
+    let witness = attempt.witness();
+    let candidate = &witness.candidate;
+    let exact_active = state.catalog().accepted().iter().any(|snapshot| {
+        snapshot.active
+            && snapshot.snapshot_id == candidate.snapshot_id()
+            && snapshot.schema_version == candidate.schema_version()
+            && snapshot.provinces_sha256 == candidate.provinces_sha256()
+            && snapshot.localities_sha256 == candidate.localities_sha256()
+    });
+    let pre_matches = witness.matches_pre_state(state);
+    let expected_sequence = witness
+        .pre_max_sequence
+        .and_then(|value| value.checked_add(1))
+        .or_else(|| {
+            if witness.pre_max_sequence.is_none() {
+                Some(1)
+            } else {
+                None
+            }
+        });
+    match marker {
+        Some("commit_confirmed")
+            if !witness.exact_active_noop
+                && exact_active
+                && state.catalog().active_snapshot_id() == Some(candidate.snapshot_id())
+                && state.max_admission_sequence() == expected_sequence
+                && witness.matches_actual_post_state(state) =>
+        {
+            RecoveryClassification::ConfirmedCommit
+        }
+        Some("noop_confirmed") if witness.exact_active_noop && exact_active && pre_matches => {
+            RecoveryClassification::ConfirmedNoOp
+        }
+        None if pre_matches => RecoveryClassification::ConfirmedNotCommitted,
+        _ => RecoveryClassification::Inconclusive,
+    }
+}
+
+/// Transition and audit are one unit of work on the caller-owned transaction.
+/// The metadata is constructed solely from the authenticated executor context.
+pub(crate) async fn persist_recovery_observation(
+    connection: &mut PgConnection,
+    attempt: &RecoveredAttempt,
+    executor: &RecoveryExecutor,
+    classification: RecoveryClassification,
+) -> Result<(), ProvisioningError> {
+    let executor_id = executor.user_id.as_uuid();
+    if executor_id.is_nil() {
+        return Err(ProvisioningError::Forbidden);
+    }
+    let next = match (attempt.state(), classification) {
+        ("consumed", RecoveryClassification::ConfirmedNotCommitted) => {
+            Some("confirmed_not_committed")
+        }
+        (
+            "reconciliation_required" | "inconclusive",
+            RecoveryClassification::ConfirmedNotCommitted,
+        ) => Some("reconciled_not_committed"),
+        ("consumed" | "reconciliation_required", RecoveryClassification::Inconclusive) => {
+            Some("inconclusive")
+        }
+        ("confirmed_committed", RecoveryClassification::ConfirmedCommit)
+        | ("confirmed_noop", RecoveryClassification::ConfirmedNoOp)
+        | (
+            "confirmed_not_committed" | "reconciled_not_committed",
+            RecoveryClassification::ConfirmedNotCommitted,
+        )
+        | (
+            "confirmed_committed"
+            | "confirmed_noop"
+            | "confirmed_not_committed"
+            | "reconciled_committed"
+            | "reconciled_not_committed",
+            RecoveryClassification::Inconclusive,
+        )
+        | ("inconclusive", RecoveryClassification::Inconclusive) => None,
+        _ => return Err(ProvisioningError::Witness),
+    };
+    let Some(next) = next else {
+        return Ok(());
+    };
+    let terminal = matches!(
+        classification,
+        RecoveryClassification::ConfirmedNotCommitted
+    );
+    let updated = sqlx::query("UPDATE georef_provisioning_attempts SET state=$1,terminal_at=CASE WHEN $2 THEN clock_timestamp() ELSE NULL END WHERE attempt_id=$3 AND capability_id=$4 AND state=$5")
+        .bind(next).bind(terminal).bind(attempt.attempt_id).bind(attempt.capability_id).bind(attempt.state())
+        .execute(&mut *connection).await.map_err(|_| ProvisioningError::Database)?;
+    if updated.rows_affected() != 1 {
+        return Err(ProvisioningError::Unavailable);
+    }
+    let event = if terminal {
+        "reconciliation_observed"
+    } else {
+        "reconciliation_failed"
+    };
+    let data = serde_json::json!({
+        "recovery_executor_user_id": executor_id,
+        "capability_id": attempt.capability_id,
+        "evidence_id": attempt.evidence_id,
+        "classification": format!("{classification:?}")
+    });
+    sqlx::query("INSERT INTO georef_provisioning_audit(attempt_id,event_type,actor_user_id,correlation_id,evidence_class,event_data) VALUES ($1,$2,$3,$4,$5,$6)")
+        .bind(attempt.attempt_id).bind(event).bind(attempt.original_actor)
+        .bind(attempt.correlation_id).bind(&attempt.evidence_class).bind(data)
+        .execute(&mut *connection).await.map_err(|_| ProvisioningError::Database)?;
+    Ok(())
 }
 
 /// Monotonic cancellation of an unconsumed capability. No dispatch authority is returned.
@@ -799,6 +1092,131 @@ pub async fn consume(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::georef_admission::{AcceptedSnapshot, CatalogState};
+    use crate::georef_lifecycle::PersistedCatalog;
+    use std::collections::BTreeMap;
+
+    async fn protected_state(pool: &PgPool) -> (Vec<i64>, Option<String>) {
+        let mut counts = Vec::new();
+        for table in [
+            "georef_snapshots",
+            "geographic_provinces",
+            "geographic_localities",
+            "clinics",
+            "appointments",
+            "clinic_memberships",
+        ] {
+            counts.push(
+                sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM {table}"))
+                    .fetch_one(pool)
+                    .await
+                    .unwrap(),
+            );
+        }
+        let active = sqlx::query_scalar(
+            "SELECT active_snapshot_id FROM georef_catalog_state WHERE singleton=TRUE",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        (counts, active)
+    }
+
+    fn recovery_fixture(no_op: bool) -> (RecoveredAttempt, LockedPersistedState) {
+        let evidence = crate::georef_academic_evidence::verify_approved_local_baseline(
+            std::path::Path::new("data/georef"),
+            "bookflow-demo",
+        )
+        .unwrap();
+        let candidate = CandidateIdentity::from_candidate(evidence.candidate());
+        let accepted = if no_op {
+            Some(AcceptedSnapshot {
+                snapshot_id: candidate.snapshot_id().to_owned(),
+                schema_version: candidate.schema_version(),
+                provinces_sha256: candidate.provinces_sha256().to_owned(),
+                localities_sha256: candidate.localities_sha256().to_owned(),
+                active: true,
+            })
+        } else {
+            None
+        };
+        let active = accepted
+            .as_ref()
+            .map(|snapshot| snapshot.snapshot_id.clone());
+        let max = accepted.as_ref().map(|_| 1);
+        let witness = StateWitness::from_locked_observation(
+            candidate,
+            active.clone(),
+            max,
+            LocalityInventory::default(),
+            GeographicState::default(),
+            LocalityInventory::default(),
+            GeographicState::default(),
+            no_op,
+        )
+        .unwrap();
+        let accepted_vec = accepted.clone().into_iter().collect();
+        let catalog =
+            CatalogState::try_new(active, accepted_vec, LocalityInventory::default()).unwrap();
+        let persisted = PersistedCatalog::try_new(accepted.clone(), vec![]).unwrap();
+        let sequences = accepted
+            .into_iter()
+            .map(|snapshot| (snapshot.snapshot_id, 1))
+            .collect::<BTreeMap<_, _>>();
+        let state = LockedPersistedState::try_new(
+            catalog,
+            persisted,
+            max,
+            max.map(|_| Utc::now()),
+            sequences,
+        )
+        .unwrap();
+        let attempt = RecoveredAttempt {
+            attempt_id: Uuid::new_v4(),
+            capability_id: Uuid::new_v4(),
+            original_actor: Uuid::new_v4(),
+            correlation_id: Uuid::new_v4(),
+            evidence_class: evidence.evidence_class().to_owned(),
+            evidence_id: LocalAcademicAuthorization::from_verified_evidence(&evidence)
+                .evidence_id()
+                .to_owned(),
+            state: "consumed".into(),
+            witness,
+        };
+        (attempt, state)
+    }
+
+    #[test]
+    fn recovery_requires_complete_pre_state_without_a_marker() {
+        let (mut attempt, state) = recovery_fixture(false);
+        assert_eq!(
+            classify_recovery(&attempt, None, &state),
+            RecoveryClassification::ConfirmedNotCommitted
+        );
+        assert_eq!(
+            classify_recovery(&attempt, Some("commit_confirmed"), &state),
+            RecoveryClassification::Inconclusive
+        );
+        let (mut no_op, active_state) = recovery_fixture(true);
+        attempt.state = "confirmed_committed".into();
+        assert_eq!(
+            classify_recovery(&attempt, Some("commit_confirmed"), &active_state),
+            RecoveryClassification::ConfirmedCommit
+        );
+        assert_eq!(
+            classify_recovery(&no_op, None, &active_state),
+            RecoveryClassification::ConfirmedNotCommitted
+        );
+        no_op.state = "confirmed_noop".into();
+        assert_eq!(
+            classify_recovery(&no_op, Some("noop_confirmed"), &active_state),
+            RecoveryClassification::ConfirmedNoOp
+        );
+        assert_eq!(
+            classify_recovery(&no_op, Some("commit_confirmed"), &active_state),
+            RecoveryClassification::Inconclusive
+        );
+    }
     #[test]
     fn witness_round_trip_is_lossless_and_bound() {
         let candidate = CandidateIdentity::from_candidate(
@@ -827,6 +1245,12 @@ mod tests {
             StateWitness::decode_parts_bound(pre, post, &candidate).unwrap(),
             witness
         );
+        let (mut malformed_pre, post) = witness.encode_parts().unwrap();
+        malformed_pre["exact_active_noop"] = serde_json::json!(true);
+        assert!(matches!(
+            StateWitness::decode_parts_bound(malformed_pre, post, &candidate),
+            Err(ProvisioningError::Witness)
+        ));
     }
 
     #[test]
@@ -943,6 +1367,15 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(state, "consumed");
+        let original_executor = RecoveryExecutor {
+            user_id: actor,
+            external: external.clone(),
+        };
+        let mut same_user_authority = pool.begin().await.unwrap();
+        lock_recovery_executor(&mut same_user_authority, &original_executor)
+            .await
+            .unwrap();
+        same_user_authority.rollback().await.unwrap();
         let mut validation = pool.begin().await.unwrap();
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(0x4745_4f52_4546_i64)
@@ -1041,11 +1474,30 @@ mod tests {
             Err(ProvisioningError::Unavailable)
         ));
         non_consumed_connection.rollback().await.unwrap();
-        let recovered = load_for_recovery(&pool, id, actor, &evidence, &target)
+        let mut recovery_connection = pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(0x4745_4f52_4546_i64)
+            .execute(&mut *recovery_connection)
+            .await
+            .unwrap();
+        let recovered = load_for_recovery(&mut recovery_connection, id, &evidence, &target)
             .await
             .unwrap();
         assert_eq!(recovered.state(), "consumed");
         assert_eq!(recovered.witness(), &witness);
+        let mut wrong_recovery_target = target.clone();
+        wrong_recovery_target.database_host = "wrong-host".into();
+        assert!(matches!(
+            load_for_recovery(
+                &mut recovery_connection,
+                id,
+                &evidence,
+                &wrong_recovery_target
+            )
+            .await,
+            Err(ProvisioningError::Target)
+        ));
+        recovery_connection.rollback().await.unwrap();
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM georef_provisioning_audit WHERE attempt_id=$1 AND event_type='consumed'")
             .bind(id).fetch_one(&pool).await.unwrap();
         assert_eq!(count, 1);
@@ -1409,6 +1861,19 @@ mod tests {
         .unwrap();
         assert_eq!(revoked_state, "revoked");
 
+        // These consumed attempts survive loss of their in-memory consumption
+        // contexts and are recovered by a different administrator below.
+        let recovery_issued = issue(&pool, actor, &external, &evidence, &target, &witness)
+            .await
+            .unwrap();
+        let recovery_id = recovery_issued.attempt_id();
+        consume(&pool, recovery_issued).await.unwrap();
+        let failed_recovery_issued = issue(&pool, actor, &external, &evidence, &target, &witness)
+            .await
+            .unwrap();
+        let failed_recovery_id = failed_recovery_issued.attempt_id();
+        let failed_recovery_consumed = consume(&pool, failed_recovery_issued).await.unwrap();
+
         let second_issued = issue(&pool, actor, &external, &evidence, &target, &witness)
             .await
             .unwrap();
@@ -1438,5 +1903,214 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(still_terminal, "confirmed_committed");
+
+        let executor_id = UserId::new(Uuid::new_v4());
+        let executor_subject = Uuid::new_v4().to_string();
+        let executor = RecoveryExecutor {
+            user_id: executor_id,
+            external: ExternalIdentity::new(
+                issuer.try_into().unwrap(),
+                executor_subject.as_str().try_into().unwrap(),
+            ),
+        };
+        sqlx::query("INSERT INTO users(id) VALUES ($1)")
+            .bind(executor_id.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut denied = pool.begin().await.unwrap();
+        assert!(matches!(
+            lock_recovery_executor(&mut denied, &executor).await,
+            Err(ProvisioningError::Forbidden)
+        ));
+        denied.rollback().await.unwrap();
+        sqlx::query("INSERT INTO user_auth_identities(issuer,subject,user_id) VALUES ($1,$2,$3)")
+            .bind(issuer)
+            .bind(&executor_subject)
+            .bind(executor_id.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut denied = pool.begin().await.unwrap();
+        assert!(matches!(
+            lock_recovery_executor(&mut denied, &executor).await,
+            Err(ProvisioningError::Forbidden)
+        ));
+        denied.rollback().await.unwrap();
+        sqlx::query("INSERT INTO global_administrators(user_id,status) VALUES ($1,'active')")
+            .bind(executor_id.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let protected_before = protected_state(&pool).await;
+        let (_, empty_state) = recovery_fixture(false);
+        let mut recovery_tx = pool.begin().await.unwrap();
+        lock_recovery_executor(&mut recovery_tx, &executor)
+            .await
+            .unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(0x4745_4f52_4546_i64)
+            .execute(&mut *recovery_tx)
+            .await
+            .unwrap();
+        let recovered = load_for_recovery(&mut recovery_tx, recovery_id, &evidence, &target)
+            .await
+            .unwrap();
+        assert_eq!(recovered.original_actor, actor.as_uuid());
+        assert_eq!(
+            recovery_success_marker(&mut recovery_tx, &recovered)
+                .await
+                .unwrap(),
+            None
+        );
+        let classified = classify_recovery(&recovered, None, &empty_state);
+        assert_eq!(classified, RecoveryClassification::ConfirmedNotCommitted);
+        persist_recovery_observation(&mut recovery_tx, &recovered, &executor, classified)
+            .await
+            .unwrap();
+        recovery_tx.commit().await.unwrap();
+        let row = sqlx::query("SELECT a.state,a.actor_user_id AS attempt_actor,g.actor_user_id AS audit_actor,g.event_data FROM georef_provisioning_attempts a JOIN georef_provisioning_audit g USING (attempt_id) WHERE a.attempt_id=$1 AND g.event_type='reconciliation_observed'")
+            .bind(recovery_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            row.try_get::<String, _>("state").unwrap(),
+            "confirmed_not_committed"
+        );
+        assert_eq!(
+            row.try_get::<Uuid, _>("attempt_actor").unwrap(),
+            actor.as_uuid()
+        );
+        assert_eq!(
+            row.try_get::<Uuid, _>("audit_actor").unwrap(),
+            actor.as_uuid()
+        );
+        let data: serde_json::Value = row.try_get("event_data").unwrap();
+        assert_eq!(
+            data["recovery_executor_user_id"],
+            serde_json::json!(executor_id.as_uuid())
+        );
+        let mut audit_failure_tx = pool.begin().await.unwrap();
+        lock_recovery_executor(&mut audit_failure_tx, &executor)
+            .await
+            .unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(0x4745_4f52_4546_i64)
+            .execute(&mut *audit_failure_tx)
+            .await
+            .unwrap();
+        let failed_attempt = load_for_recovery(
+            &mut audit_failure_tx,
+            failed_recovery_id,
+            &evidence,
+            &target,
+        )
+        .await
+        .unwrap();
+        let invalid_executor = RecoveryExecutor {
+            user_id: UserId::new(Uuid::nil()),
+            external: executor.external.clone(),
+        };
+        assert!(matches!(
+            persist_recovery_observation(
+                &mut audit_failure_tx,
+                &failed_attempt,
+                &invalid_executor,
+                RecoveryClassification::ConfirmedNotCommitted
+            )
+            .await,
+            Err(ProvisioningError::Forbidden)
+        ));
+        sqlx::query("CREATE FUNCTION m7_recovery_audit_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event_type='reconciliation_observed' THEN RAISE EXCEPTION 'disposable recovery audit failure'; END IF; RETURN NEW; END $$")
+            .execute(&mut *audit_failure_tx).await.unwrap();
+        sqlx::query("CREATE TRIGGER m7_recovery_audit_failure BEFORE INSERT ON georef_provisioning_audit FOR EACH ROW EXECUTE FUNCTION m7_recovery_audit_failure()")
+            .execute(&mut *audit_failure_tx).await.unwrap();
+        assert!(matches!(
+            persist_recovery_observation(
+                &mut audit_failure_tx,
+                &failed_attempt,
+                &executor,
+                RecoveryClassification::ConfirmedNotCommitted
+            )
+            .await,
+            Err(ProvisioningError::Database)
+        ));
+        audit_failure_tx.rollback().await.unwrap();
+        let unchanged: String = sqlx::query_scalar(
+            "SELECT state FROM georef_provisioning_attempts WHERE attempt_id=$1",
+        )
+        .bind(failed_recovery_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(unchanged, "consumed");
+
+        let mut in_flight = pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(0x4745_4f52_4546_i64)
+            .execute(&mut *in_flight)
+            .await
+            .unwrap();
+        validate_consumed_attempt(
+            &mut in_flight,
+            &failed_recovery_consumed,
+            &candidate,
+            &target,
+            &evidence,
+        )
+        .await
+        .unwrap();
+        let mut recovery = Box::pin(
+            crate::georef_transaction_sqlx::SqlxTechnicalDriver::new(pool.clone())
+                .reconcile_academic(failed_recovery_id, &evidence, &target, &executor),
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut recovery)
+                .await
+                .is_err()
+        );
+        in_flight.rollback().await.unwrap();
+        assert_eq!(
+            recovery.await.unwrap(),
+            RecoveryClassification::ConfirmedNotCommitted
+        );
+        let mut stale_dispatch = pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(0x4745_4f52_4546_i64)
+            .execute(&mut *stale_dispatch)
+            .await
+            .unwrap();
+        assert!(matches!(
+            validate_consumed_attempt(
+                &mut stale_dispatch,
+                &failed_recovery_consumed,
+                &candidate,
+                &target,
+                &evidence
+            )
+            .await,
+            Err(ProvisioningError::Unavailable)
+        ));
+        stale_dispatch.rollback().await.unwrap();
+        let prior_events: i64 = sqlx::query_scalar("SELECT count(*) FROM georef_provisioning_audit WHERE attempt_id=$1 AND event_type='reconciliation_observed'")
+            .bind(failed_recovery_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(prior_events, 1);
+        assert_eq!(
+            crate::georef_transaction_sqlx::SqlxTechnicalDriver::new(pool.clone())
+                .reconcile_academic(failed_recovery_id, &evidence, &target, &executor)
+                .await
+                .unwrap(),
+            RecoveryClassification::ConfirmedNotCommitted
+        );
+        let events_after: i64 = sqlx::query_scalar("SELECT count(*) FROM georef_provisioning_audit WHERE attempt_id=$1 AND event_type='reconciliation_observed'")
+            .bind(failed_recovery_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(events_after, prior_events);
+        sqlx::query("UPDATE global_administrators SET status='inactive',revoked_at=clock_timestamp() WHERE user_id=$1")
+            .bind(executor_id.as_uuid()).execute(&pool).await.unwrap();
+        let mut revoked_executor = pool.begin().await.unwrap();
+        assert!(matches!(
+            lock_recovery_executor(&mut revoked_executor, &executor).await,
+            Err(ProvisioningError::Forbidden)
+        ));
+        revoked_executor.rollback().await.unwrap();
+        assert_eq!(protected_state(&pool).await, protected_before);
     }
 }

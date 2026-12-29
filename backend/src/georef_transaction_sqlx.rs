@@ -15,16 +15,20 @@ use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Postgres, Row, pool::PoolConnection};
+use uuid::Uuid;
 
+use crate::auth::AuthConfig;
 use crate::geographic::{GeographicLocality, GeographicProvince, LocalityId, ProvinceId};
 use crate::georef_academic_evidence::ApprovedAcademicBaselineEvidence;
 use crate::georef_admission::{AcceptedSnapshot, CatalogState, LocalityInventory};
 use crate::georef_authorization::DispatchPermit;
+use crate::georef_cli_auth::CliAuthError;
 use crate::georef_lifecycle::{
     LifecycleOperation, PersistedCatalog, PersistedLocality, PersistedProvince,
 };
 use crate::georef_provisioning_persistence::{
-    self, ConsumedAttempt, LocalTarget, ProvisioningError, ValidatedAttemptContext,
+    self, ConsumedAttempt, LocalTarget, ProvisioningError, RecoveryClassification,
+    RecoveryExecutor, ValidatedAttemptContext,
 };
 use crate::georef_transaction::{
     AcademicSuccessOutcome, AdmissionResult, BeginResult, CandidateIdentity, CommitResult,
@@ -33,10 +37,23 @@ use crate::georef_transaction::{
     SqlState, TechnicalDriver, TechnicalFailure, TransactionBoundary, TransactionCause,
     TransactionError, TransactionPhase, UncertainCommitEvidence,
 };
+use crate::identity::IdentityRepository;
 
 // Stable, application-owned advisory-lock key. It is intentionally not derived
 // from candidate data, so all admissions serialize before state is loaded.
 const GEOREF_ADVISORY_LOCK_KEY: i64 = 0x4745_4f52_4546;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AcademicRecoveryError {
+    #[error("fresh recovery authentication failed: {0}")]
+    Authentication(#[from] CliAuthError),
+    #[error("recovery binding or authority failed: {0}")]
+    Provisioning(#[from] ProvisioningError),
+    #[error("recovery transaction failed: {0:?}")]
+    Technical(TechnicalFailure),
+    #[error("recovery transaction outcome is uncertain for attempt {attempt_id}")]
+    Uncertain { attempt_id: Uuid },
+}
 
 pub(crate) struct SqlxTechnicalDriver {
     pool: PgPool,
@@ -103,6 +120,30 @@ impl SqlxExecutionBoundary {
             .reconcile(evidence)
             .await
     }
+
+    /// Restart-safe academic recovery. Authentication precedes transaction
+    /// acquisition; authority is rechecked under M5 coordination before the
+    /// geographic lock. This path never invokes admission.
+    pub(crate) async fn reconcile_academic_once(
+        self,
+        attempt_id: Uuid,
+        evidence: &ApprovedAcademicBaselineEvidence,
+        target: &LocalTarget,
+        auth_config: &AuthConfig,
+        identities: &dyn IdentityRepository,
+        display_authorization_url: impl FnOnce(&str),
+    ) -> Result<RecoveryClassification, AcademicRecoveryError> {
+        let executor = georef_provisioning_persistence::authenticate_recovery_executor(
+            auth_config,
+            identities,
+            display_authorization_url,
+        )
+        .await?;
+        self.driver
+            .expect("single-use boundary consumed once")
+            .reconcile_academic(attempt_id, evidence, target, &executor)
+            .await
+    }
 }
 
 #[allow(dead_code)]
@@ -128,6 +169,144 @@ impl SqlxTechnicalDriver {
 
     pub(crate) fn cancellation_handle(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.cancellation_requested)
+    }
+
+    pub(crate) async fn reconcile_academic(
+        mut self,
+        attempt_id: Uuid,
+        evidence: &ApprovedAcademicBaselineEvidence,
+        target: &LocalTarget,
+        executor: &RecoveryExecutor,
+    ) -> Result<RecoveryClassification, AcademicRecoveryError> {
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        self.acquire_connection(deadline)
+            .await
+            .map_err(AcademicRecoveryError::Technical)?;
+        match self.begin(deadline).await {
+            BeginResult::Started => {}
+            BeginResult::Failed(failure) => {
+                let _ = self.dispose_connection(deadline).await;
+                return Err(AcademicRecoveryError::Technical(failure));
+            }
+            BeginResult::Uncertain(_) => {
+                let _ = self.dispose_connection(deadline).await;
+                return Err(AcademicRecoveryError::Uncertain { attempt_id });
+            }
+        }
+        let result: Result<RecoveryClassification, AcademicRecoveryError> = async {
+            self.set_transaction_settings(deadline)
+                .await
+                .map_err(AcademicRecoveryError::Technical)?;
+            // M5 authority coordination is acquired before T-007's geographic
+            // sequence. Revocation holds the same coordination row first.
+            let connection = self
+                .connection_mut(TransactionPhase::Reconciliation)
+                .map_err(AcademicRecoveryError::Technical)?;
+            tokio::time::timeout_at(
+                tokio::time::Instant::from_std(deadline),
+                georef_provisioning_persistence::lock_recovery_executor(connection, executor),
+            )
+            .await
+            .map_err(|_| {
+                AcademicRecoveryError::Technical(Self::failure(
+                    TransactionPhase::Reconciliation,
+                    TransactionCause::ApplicationDeadline,
+                    "recovery authority lock exceeded deadline",
+                ))
+            })??;
+            self.advisory_lock(deadline)
+                .await
+                .map_err(AcademicRecoveryError::Technical)?;
+            let connection = self
+                .connection_mut(TransactionPhase::Reconciliation)
+                .map_err(AcademicRecoveryError::Technical)?;
+            let attempt = tokio::time::timeout_at(
+                tokio::time::Instant::from_std(deadline),
+                georef_provisioning_persistence::load_for_recovery(
+                    connection, attempt_id, evidence, target,
+                ),
+            )
+            .await
+            .map_err(|_| {
+                AcademicRecoveryError::Technical(Self::failure(
+                    TransactionPhase::Reconciliation,
+                    TransactionCause::ApplicationDeadline,
+                    "recovery attempt lock exceeded deadline",
+                ))
+            })??;
+            self.singleton_row_lock(deadline)
+                .await
+                .map_err(AcademicRecoveryError::Technical)?;
+            let state = self
+                .load_persisted_state(deadline)
+                .await
+                .map_err(AcademicRecoveryError::Technical)?;
+            let connection = self
+                .connection_mut(TransactionPhase::Reconciliation)
+                .map_err(AcademicRecoveryError::Technical)?;
+            let marker = tokio::time::timeout_at(
+                tokio::time::Instant::from_std(deadline),
+                georef_provisioning_persistence::recovery_success_marker(connection, &attempt),
+            )
+            .await
+            .map_err(|_| {
+                AcademicRecoveryError::Technical(Self::failure(
+                    TransactionPhase::Reconciliation,
+                    TransactionCause::ApplicationDeadline,
+                    "recovery audit observation exceeded deadline",
+                ))
+            })??;
+            let classification = georef_provisioning_persistence::classify_recovery(
+                &attempt,
+                marker.as_deref(),
+                &state,
+            );
+            let connection = self
+                .connection_mut(TransactionPhase::Reconciliation)
+                .map_err(AcademicRecoveryError::Technical)?;
+            tokio::time::timeout_at(
+                tokio::time::Instant::from_std(deadline),
+                georef_provisioning_persistence::persist_recovery_observation(
+                    connection,
+                    &attempt,
+                    executor,
+                    classification,
+                ),
+            )
+            .await
+            .map_err(|_| {
+                AcademicRecoveryError::Technical(Self::failure(
+                    TransactionPhase::Reconciliation,
+                    TransactionCause::ApplicationDeadline,
+                    "recovery outcome persistence exceeded deadline",
+                ))
+            })??;
+            Ok(classification)
+        }
+        .await;
+        match result {
+            Ok(classification) => match self.commit(deadline).await {
+                CommitResult::Confirmed => {
+                    self.dispose_connection(deadline)
+                        .await
+                        .map_err(AcademicRecoveryError::Technical)?;
+                    Ok(classification)
+                }
+                CommitResult::Failed(_) | CommitResult::Uncertain(_) => {
+                    let _ = self.dispose_connection(deadline).await;
+                    Err(AcademicRecoveryError::Uncertain { attempt_id })
+                }
+            },
+            Err(error) => {
+                let rollback = self.rollback(deadline).await;
+                let disposal = self.dispose_connection(deadline).await;
+                if rollback.is_err() || disposal.is_err() {
+                    Err(AcademicRecoveryError::Uncertain { attempt_id })
+                } else {
+                    Err(error)
+                }
+            }
+        }
     }
 
     fn cause_for_sqlstate(code: Option<&str>, constraint: Option<&str>) -> TransactionCause {
