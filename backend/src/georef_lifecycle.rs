@@ -306,6 +306,23 @@ pub fn expected_inventory_after_plan(
     plan: &LifecyclePlan,
     persisted: &PersistedCatalog,
 ) -> crate::georef_admission::LocalityInventory {
+    if plan.operations().is_empty() {
+        let mut inventory = crate::georef_admission::LocalityInventory::default();
+        for stored in persisted.localities() {
+            let locality = stored.locality();
+            let id = locality.id().as_str().to_owned();
+            if locality.is_available() {
+                inventory
+                    .available_by_province
+                    .entry(locality.province_id().as_str().to_owned())
+                    .or_default()
+                    .insert(id);
+            } else {
+                inventory.retired_ids.insert(id);
+            }
+        }
+        return inventory;
+    }
     let mut inventory = crate::georef_admission::LocalityInventory::default();
     let planned_ids = plan
         .operations
@@ -498,6 +515,130 @@ fn descriptive_fields_equal(left: &GeographicLocality, right: &GeographicLocalit
         && left.department_id() == right.department_id()
         && left.department_name() == right.department_name()
         && left.category() == right.category()
+}
+
+#[cfg(test)]
+mod inventory_projection_tests {
+    use super::*;
+    use crate::geographic::ProvinceId;
+    use std::collections::{BTreeMap, HashSet};
+
+    fn locality(id: &str, province: &str, available: bool) -> GeographicLocality {
+        GeographicLocality::try_new(
+            LocalityId::try_new(id).unwrap(),
+            ProvinceId::try_new(province).unwrap(),
+            format!("Locality {id}"),
+            None,
+            None,
+            "localidad",
+            available,
+        )
+        .unwrap()
+    }
+
+    fn catalog(localities: Vec<PersistedLocality>) -> PersistedCatalog {
+        PersistedCatalog::new(
+            Some(AcceptedSnapshot {
+                snapshot_id: "snapshot-1".into(),
+                schema_version: 1,
+                provinces_sha256: "p".into(),
+                localities_sha256: "l".into(),
+                active: true,
+            }),
+            localities,
+        )
+    }
+
+    fn expected(
+        available_by_province: &[(&str, &[&str])],
+        retired_ids: &[&str],
+    ) -> crate::georef_admission::LocalityInventory {
+        crate::georef_admission::LocalityInventory {
+            available_by_province: available_by_province
+                .iter()
+                .map(|(province, ids)| {
+                    (
+                        (*province).into(),
+                        ids.iter().map(|id| (*id).into()).collect::<HashSet<_>>(),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>(),
+            retired_ids: retired_ids.iter().map(|id| (*id).into()).collect(),
+        }
+    }
+
+    fn empty_plan() -> LifecyclePlan {
+        super::empty_plan("snapshot-1".into())
+    }
+
+    #[test]
+    fn empty_plan_preserves_available_localities_by_province() {
+        let persisted = catalog(vec![
+            PersistedLocality::active(locality("a", "01", true), "snapshot-1"),
+            PersistedLocality::active(locality("b", "02", true), "snapshot-1"),
+        ]);
+        assert_eq!(
+            expected_inventory_after_plan(&empty_plan(), &persisted),
+            expected(&[("01", &["a"]), ("02", &["b"])], &[])
+        );
+    }
+
+    #[test]
+    fn empty_plan_preserves_retired_localities() {
+        let persisted = catalog(vec![PersistedLocality::retired(
+            locality("r", "01", false),
+            "snapshot-1",
+            "snapshot-1",
+        )]);
+        assert_eq!(
+            expected_inventory_after_plan(&empty_plan(), &persisted),
+            expected(&[], &["r"])
+        );
+    }
+
+    #[test]
+    fn empty_plan_preserves_mixed_inventory_exactly() {
+        let persisted = catalog(vec![
+            PersistedLocality::active(locality("a", "01", true), "snapshot-1"),
+            PersistedLocality::retired(locality("r", "02", false), "snapshot-1", "snapshot-1"),
+        ]);
+        assert_eq!(
+            expected_inventory_after_plan(&empty_plan(), &persisted),
+            expected(&[("01", &["a"])], &["r"])
+        );
+    }
+
+    #[test]
+    fn empty_plan_with_empty_catalog_has_empty_inventory() {
+        let persisted = PersistedCatalog::new(None, vec![]);
+        assert_eq!(
+            expected_inventory_after_plan(&empty_plan(), &persisted),
+            expected(&[], &[])
+        );
+    }
+
+    #[test]
+    fn non_empty_plan_retains_existing_projection_semantics() {
+        let persisted = catalog(vec![PersistedLocality::active(
+            locality("old", "01", true),
+            "snapshot-1",
+        )]);
+        let inserted = LifecycleLocality {
+            locality: locality("new", "02", true),
+            last_seen_snapshot_id: "snapshot-2".into(),
+            retired_in_snapshot_id: None,
+            source: None,
+        };
+        let plan = LifecyclePlan {
+            snapshot_id: "snapshot-2".into(),
+            operations: vec![LifecycleOperation::Inserted { locality: inserted }],
+            counters: LifecycleCounters::default(),
+        };
+        assert_eq!(
+            expected_inventory_after_plan(&plan, &persisted),
+            expected(&[("02", &["new"])], &["old"])
+        );
+    }
 }
 
 #[cfg(test)]
