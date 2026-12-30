@@ -264,11 +264,118 @@ jobs:
             done <<<"$mounts"
           }
 
+          capture_diagnostics() {
+            local inventory identity actual_label state exit_code extra
+            local container_owned=false
+            local -a extraction_status required_logs=()
+            if inventory="$(timeout --signal=TERM --kill-after=2s 5s docker container ls -a --filter "name=^/${test_container}$" --format '{{.Names}}' 2>/dev/null)"; then
+              if [[ -z "$inventory" ]]; then
+                echo 'oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=absent category=none' >&3
+              elif [[ "$inventory" == "$test_container" ]]; then
+                if actual_label="$(timeout --signal=TERM --kill-after=2s 5s docker inspect --format '{{index .Config.Labels "com.bookflow.oauth-run"}}' "$test_container" 2>/dev/null)"; then
+                  if [[ "$actual_label" == "$run_key" ]]; then
+                    if identity="$(timeout --signal=TERM --kill-after=2s 5s docker inspect --format '{{.State.Status}}|{{.State.ExitCode}}' "$test_container" 2>/dev/null)"; then
+                      IFS='|' read -r state exit_code extra <<<"$identity"
+                      if [[ -n "$extra" ]]; then
+                        echo 'oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=unavailable category=docker_inspection_failure' >&3
+                        diagnostic_failed=1
+                      else
+                        container_owned=true
+                        case "$state" in
+                          exited)
+                            if [[ "$exit_code" =~ ^(0|[1-9][0-9]{0,2})$ ]] && (( 10#$exit_code <= 255 )); then
+                              echo "oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=exited category=none exit_code=$exit_code" >&3
+                            else
+                              echo 'oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=unavailable category=docker_inspection_failure' >&3
+                              diagnostic_failed=1
+                            fi
+                            ;;
+                          created|running|paused|restarting|removing|dead)
+                            echo "oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=$state category=none" >&3
+                            ;;
+                          *)
+                            echo 'oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=unavailable category=unrecognized_state' >&3
+                            diagnostic_failed=1
+                            ;;
+                        esac
+                      fi
+                    else
+                      echo 'oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=unavailable category=docker_inspection_failure' >&3
+                      diagnostic_failed=1
+                    fi
+                  else
+                    echo 'oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=unavailable category=ownership_mismatch' >&3
+                    diagnostic_failed=1
+                  fi
+                else
+                  echo 'oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=unavailable category=docker_inspection_failure' >&3
+                  diagnostic_failed=1
+                fi
+              else
+                echo 'oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=unavailable category=docker_inventory_failure' >&3
+                diagnostic_failed=1
+              fi
+            else
+              echo 'oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=unavailable category=docker_inventory_failure' >&3
+              diagnostic_failed=1
+            fi
+
+            if [[ -z "$work" || ! -d "$work" ]]; then
+              echo 'oauth_diag component=workflow scenario=positive phase=diagnostic_extraction outcome=unavailable category=workspace_unavailable' >&3
+              diagnostic_failed=1
+              return
+            fi
+            case "$phase" in
+              positive_oauth|rust_result_verification|negative_pkce)
+                required_logs+=(--require-positive)
+                ;;
+            esac
+            if [[ "$phase" == negative_pkce ]]; then required_logs+=(--require-negative); fi
+            if [[ "$container_owned" == true ]]; then
+              timeout --signal=TERM --kill-after=2s 8s docker logs "$test_container" 2>&1 |
+                timeout --signal=TERM --kill-after=2s 12s python3 scripts/georef-cli-oauth-driver.py extract \
+                  --positive-log "$work/positive.log" --negative-log "$work/negative.log" \
+                  "${required_logs[@]}" >&3 2>>"$work/diagnostics.err"
+              extraction_status=("${PIPESTATUS[@]}")
+              if (( extraction_status[0] == 141 && extraction_status[1] != 0 )); then
+                echo 'oauth_diag component=workflow scenario=positive phase=rust_logs outcome=incomplete category=bounded_termination' >&3
+                diagnostic_failed=1
+              elif (( extraction_status[0] != 0 )); then
+                echo 'oauth_diag component=workflow scenario=positive phase=rust_logs outcome=unavailable category=docker_log_failure' >&3
+                diagnostic_failed=1
+              fi
+              if (( extraction_status[1] == 3 )); then
+                echo 'oauth_diag component=workflow scenario=positive phase=diagnostic_extraction outcome=incomplete category=marker_truncation' >&3
+                diagnostic_failed=1
+              elif (( extraction_status[1] != 0 )); then
+                echo 'oauth_diag component=workflow scenario=positive phase=diagnostic_extraction outcome=incomplete category=parser_failure' >&3
+                diagnostic_failed=1
+              fi
+            else
+              timeout --signal=TERM --kill-after=2s 12s python3 scripts/georef-cli-oauth-driver.py extract \
+                --positive-log "$work/positive.log" --negative-log "$work/negative.log" \
+                "${required_logs[@]}" </dev/null >&3 2>>"$work/diagnostics.err"
+              extraction_status=("$?")
+              if (( extraction_status[0] == 3 )); then
+                echo 'oauth_diag component=workflow scenario=positive phase=diagnostic_extraction outcome=incomplete category=marker_truncation' >&3
+                diagnostic_failed=1
+              elif (( extraction_status[0] != 0 )); then
+                echo 'oauth_diag component=workflow scenario=positive phase=diagnostic_extraction outcome=incomplete category=parser_failure' >&3
+                diagnostic_failed=1
+              fi
+            fi
+            if (( diagnostic_failed == 0 )); then
+              echo 'oauth_diag component=workflow scenario=positive phase=diagnostic_extraction outcome=succeeded category=none' >&3
+            fi
+          }
+
           cleanup() {
             original=$?
             trap - EXIT INT TERM
             set +e
             failed=0
+            diagnostic_failed=0
+            capture_diagnostics
             if ! docker info >/dev/null 2>&1; then failed=1; fi
             if [[ "$owned" == true ]]; then
               containers="$(docker container ls -a --format '{{.Names}}' 2>/dev/null)" || failed=1
@@ -346,7 +453,7 @@ jobs:
             fi
             if [[ "$original" -ne 0 ]]; then echo "focused_oauth_failed phase=$phase exit=$original" >&3; fi
             if [[ "$original" -ne 0 ]]; then exit "$original"; fi
-            if [[ "$failed" -ne 0 ]]; then exit 1; fi
+            if [[ "$failed" -ne 0 || "$diagnostic_failed" -ne 0 ]]; then exit 1; fi
           }
           trap cleanup EXIT
           trap 'exit 130' INT
@@ -610,7 +717,7 @@ jobs:
             -e BOOKFLOW_AUTH_AUDIENCE -e BOOKFLOW_ADMIN_BOOTSTRAP_ENABLED \
             -e RUST_BACKTRACE=0 -e RUST_LOG=off \
             "$rust_id" /usr/local/bin/georef_cli_oauth \
-            georef_cli_authenticates_with_real_keycloak --ignored --exact --test-threads=1 >/dev/null
+            georef_cli_authenticates_with_real_keycloak --ignored --exact --test-threads=1 --no-capture
           record_volumes "$test_container"
 
           phase=topology_verification
@@ -621,11 +728,12 @@ jobs:
           timeout --signal=TERM --kill-after=5s 175s \
             python3 scripts/georef-cli-oauth-driver.py positive \
               --fixture infra/keycloak/realm-bookflow-local.json \
-              --fifo "$work/handoff/url.pipe" --test-container "$test_container"
+              --fifo "$work/handoff/url.pipe" --test-container "$test_container" \
+              >"$work/positive.log" 2>>"$work/diagnostics.err"
           phase=rust_result_verification
           test_exit="$(timeout --signal=TERM --kill-after=5s 20s docker wait "$test_container")"
           test "$test_exit" = 0
-          docker logs "$test_container" >"$work/rust.log" 2>&1
+          timeout --signal=TERM --kill-after=2s 8s docker logs "$test_container" >"$work/rust.log" 2>&1
           python3 scripts/georef-cli-oauth-driver.py check-log --file "$work/rust.log"
           echo 'production_auth_succeeded'
           echo 'mapping_matched'
@@ -633,7 +741,8 @@ jobs:
           phase=negative_pkce
           timeout --signal=TERM --kill-after=5s 65s \
             python3 scripts/georef-cli-oauth-driver.py negative \
-              --fixture infra/keycloak/realm-bookflow-local.json
+              --fixture infra/keycloak/realm-bookflow-local.json \
+              >"$work/negative.log" 2>>"$work/diagnostics.err"
           echo 'focused_oauth_scenarios_completed'
       - name: Verify focused resource cleanup
         if: ${{ always() }}

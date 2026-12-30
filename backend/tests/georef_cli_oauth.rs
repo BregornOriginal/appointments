@@ -26,6 +26,34 @@ const INTERNAL_ORIGIN: &str = "http://keycloak:8080/";
 const SUBJECT: &str = "10000000-0000-4000-8000-000000000002";
 const LOCAL_USER: &str = "10000000-0000-4000-8000-000000000099";
 
+fn diagnostic(phase: &str, outcome: &str) {
+    assert!(
+        matches!(
+            phase,
+            "test_execution"
+                | "configuration"
+                | "database_connection"
+                | "database_identity"
+                | "migrations"
+                | "identity_fixture"
+                | "protected_baseline"
+                | "internal_discovery"
+                | "production_authentication"
+                | "fifo_handoff"
+                | "identity_mapping"
+                | "protected_state_comparison"
+        ),
+        "diagnostic_phase_invalid"
+    );
+    assert!(
+        matches!(outcome, "started" | "succeeded"),
+        "diagnostic_outcome_invalid"
+    );
+    eprintln!(
+        "oauth_diag component=rust_test scenario=positive phase={phase} outcome={outcome} category=none"
+    );
+}
+
 #[derive(PartialEq, Eq)]
 struct ProtectedState {
     users: String,
@@ -126,6 +154,7 @@ fn checked_handoff() -> std::fs::File {
 #[tokio::test]
 #[ignore = "requires disposable Keycloak and PostgreSQL in the focused Quality job"]
 async fn georef_cli_authenticates_with_real_keycloak() {
+    diagnostic("test_execution", "started");
     assert_eq!(CLIENT_ID, "bookflow-georef-cli", "client_id_changed");
     assert_eq!(
         CALLBACK, "http://127.0.0.1:18082/callback",
@@ -175,12 +204,14 @@ async fn georef_cli_authenticates_with_real_keycloak() {
         parsed.query().is_none() && parsed.fragment().is_none(),
         "database_url_invalid"
     );
+    diagnostic("configuration", "succeeded");
 
     let pool = PgPoolOptions::new()
         .max_connections(2)
         .connect(&config.database_url)
         .await
         .unwrap_or_else(|_| panic!("disposable_database_unavailable"));
+    diagnostic("database_connection", "succeeded");
     let (actual_database, actual_role, version, owner, superuser, create_role, create_db): (
         String,
         String,
@@ -206,6 +237,7 @@ async fn georef_cli_authenticates_with_real_keycloak() {
         !(superuser || create_role || create_db),
         "database_privileges_invalid"
     );
+    diagnostic("database_identity", "succeeded");
     let initial_tables: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'",
     )
@@ -225,6 +257,7 @@ async fn georef_cli_authenticates_with_real_keycloak() {
     assert_eq!(migration_count, 20, "migration_count_invalid");
     assert_eq!(migration_max, 20, "migration_version_invalid");
     assert!(all_successful, "migration_history_invalid");
+    diagnostic("migrations", "succeeded");
 
     let local_user =
         Uuid::parse_str(LOCAL_USER).unwrap_or_else(|_| panic!("local_user_constant_invalid"));
@@ -245,10 +278,12 @@ async fn georef_cli_authenticates_with_real_keycloak() {
         .execute(&pool)
         .await
         .unwrap_or_else(|_| panic!("authority_fixture_failed"));
+    diagnostic("identity_fixture", "succeeded");
     let baseline = protected_state(&pool).await;
     assert_eq!(baseline.attempts, 0, "attempt_baseline_not_empty");
     assert_eq!(baseline.audit_events, 0, "audit_baseline_not_empty");
     assert_eq!(baseline.snapshots, 0, "snapshot_baseline_not_empty");
+    diagnostic("protected_baseline", "succeeded");
 
     let preflight = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -276,6 +311,7 @@ async fn georef_cli_authenticates_with_real_keycloak() {
         "http://keycloak:8080/realms/bookflow-local/protocol/openid-connect/certs",
         "internal_jwks_uri_invalid"
     );
+    diagnostic("internal_discovery", "succeeded");
     let provider = JwksProvider::new(
         config.auth_discovery_url.clone(),
         config.auth_issuer.clone(),
@@ -293,19 +329,23 @@ async fn georef_cli_authenticates_with_real_keycloak() {
         auth_allowed_jwks_origin: config.auth_allowed_jwks_origin,
     };
     let identities = PostgresIdentityRepository::new(pool.clone());
+    diagnostic("production_authentication", "started");
     let result = georef_cli_auth::authenticate(&auth, &identities, |url| {
         assert!(
             url.len() <= 4095 && !url.contains('\r') && !url.contains('\n'),
             "auth_url_invalid"
         );
+        diagnostic("fifo_handoff", "started");
         let mut fifo = checked_handoff();
         fifo.write_all(url.as_bytes())
             .unwrap_or_else(|_| panic!("handoff_write_failed"));
         fifo.write_all(b"\n")
             .unwrap_or_else(|_| panic!("handoff_write_failed"));
+        diagnostic("fifo_handoff", "succeeded");
     })
     .await
     .unwrap_or_else(|_| panic!("production_auth_failed"));
+    diagnostic("production_authentication", "succeeded");
     assert_eq!(
         result.0.external.issuer().as_str(),
         ISSUER,
@@ -317,8 +357,10 @@ async fn georef_cli_authenticates_with_real_keycloak() {
         "mapped_subject_invalid"
     );
     assert_eq!(result.1.as_uuid(), local_user, "mapped_user_invalid");
+    diagnostic("identity_mapping", "succeeded");
 
     let after = protected_state(&pool).await;
     assert!(baseline == after, "authentication_state_changed");
+    diagnostic("protected_state_comparison", "succeeded");
     pool.close().await;
 }

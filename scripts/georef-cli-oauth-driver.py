@@ -10,6 +10,7 @@ import os
 import re
 import select
 import secrets
+import socket
 import stat
 import subprocess
 import sys
@@ -37,13 +38,187 @@ class DriverFailure(Exception):
     pass
 
 
+DIAGNOSTIC_CATEGORIES = {
+    "none", "url_validation", "connection_failure", "request_timeout",
+    "unexpected_http_response", "response_size_violation", "invalid_html_form",
+    "invalid_form_action", "redirect_validation",
+    "callback_parameter_validation", "callback_delivery_failure",
+    "producer_lifecycle_failure", "fifo_validation_failure",
+    "fifo_framing_failure", "fifo_open_failure", "fifo_io_failure",
+    "fifo_timeout",
+    "negative_pkce_rejection_failure",
+    "unexpected_internal_failure",
+}
+RUST_PHASES = {
+    "test_execution", "configuration", "database_connection",
+    "database_identity", "migrations", "identity_fixture",
+    "protected_baseline", "internal_discovery", "production_authentication",
+    "fifo_handoff", "identity_mapping", "protected_state_comparison",
+}
+PYTHON_PHASES = {
+    "positive_driver", "negative_driver", "login_flow", "authorization_url",
+    "authorization_navigation", "navigation_request", "navigation_response",
+    "login_form_parse", "login_form", "login_action", "login_request",
+    "login_response", "login_submission", "redirect_validation",
+    "callback_parameters", "callback_request", "callback_response",
+    "callback_delivery", "fifo_validation", "fifo_descriptor",
+    "fifo_handoff", "token_request", "token_response", "driver",
+}
+SCENARIOS = {"setup", "positive", "negative"}
+OUTCOMES = {"started", "succeeded", "failed"}
+MAX_DIAGNOSTIC_INPUT = 64 * 1024
+MAX_DIAGNOSTIC_FILE = 32 * 1024
+MAX_DIAGNOSTIC_RECORD = 256
+MAX_PUBLISHED_MARKERS = 60
+DIAGNOSTIC_SCENARIO = "setup"
+DIAGNOSTIC_SEEN = set()
+NEGATIVE_DIAGNOSTIC_PHASES = {
+    "negative_driver", "login_flow", "authorization_url", "login_action",
+    "callback_parameters", "token_request", "token_response", "driver",
+}
+LEGACY_SUCCESS_MARKERS = {
+    "positive": {"callback_200", "login_completed"},
+    "negative": {"invalid_verifier_rejected"},
+}
+
+
+def diagnostic(phase, outcome, category="none"):
+    if not (
+        phase in PYTHON_PHASES and outcome in OUTCOMES
+        and category in DIAGNOSTIC_CATEGORIES and DIAGNOSTIC_SCENARIO in SCENARIOS
+    ):
+        raise DriverFailure("diagnostic_contract_invalid")
+    if DIAGNOSTIC_SCENARIO == "negative" and phase not in NEGATIVE_DIAGNOSTIC_PHASES:
+        return
+    record_key = (DIAGNOSTIC_SCENARIO, phase, outcome, category)
+    if category == "none" and record_key in DIAGNOSTIC_SEEN:
+        return
+    DIAGNOSTIC_SEEN.add(record_key)
+    print(
+        f"oauth_diag component=python_driver scenario={DIAGNOSTIC_SCENARIO} "
+        f"phase={phase} outcome={outcome} category={category}",
+        flush=True,
+    )
+
+
+FAILURE_CATEGORIES = {
+    "url_validation": {
+        "invalid_destination", "keycloak_destination_invalid",
+        "keycloak_path_invalid", "client_parameter_invalid",
+        "redirect_parameter_invalid", "authorization_navigation_invalid",
+        "authorization_url_invalid", "authorization_parameters_invalid",
+        "authorization_client_invalid", "authorization_flow_invalid",
+        "authorization_redirect_invalid", "authorization_pkce_method_invalid",
+        "authorization_challenge_invalid", "authorization_state_invalid",
+        "duplicate_query_parameter", "endpoint_query_invalid",
+    },
+    "request_timeout": {"http_deadline_exceeded", "http_request_timeout"},
+    "connection_failure": {"http_connection_failure"},
+    "unexpected_http_response": {
+        "authorization_page_invalid", "unexpected_authentication_page",
+        "login_not_completed",
+    },
+    "response_size_violation": {"response_too_large"},
+    "invalid_html_form": {
+        "login_form_ambiguous", "login_form_missing", "login_form_invalid",
+        "login_form_parse_invalid",
+    },
+    "invalid_form_action": {"invalid_form_action", "login_action_invalid"},
+    "redirect_validation": {
+        "redirect_location_missing", "redirect_limit_exceeded",
+        "redirect_resolution_invalid", "redirect_target_invalid",
+    },
+    "callback_parameter_validation": {
+        "callback_destination_invalid", "callback_parameters_invalid",
+        "callback_response_invalid", "callback_issuer_invalid",
+    },
+    "callback_delivery_failure": {
+        "callback_delivery_failed", "callback_body_invalid",
+    },
+    "producer_lifecycle_failure": {
+        "test_exited_during_login", "test_exited_before_callback",
+        "test_exited_before_handoff", "test_exited_during_handoff",
+        "producer_inspection_unavailable",
+    },
+    "fifo_validation_failure": {
+        "fifo_directory_invalid", "fifo_metadata_invalid",
+        "fifo_descriptor_invalid", "fifo_descriptor_replaced",
+        "fifo_path_unavailable", "fifo_path_missing",
+    },
+    "fifo_framing_failure": {
+        "fifo_incomplete_message", "fifo_message_too_large",
+        "fifo_framing_invalid",
+        "fifo_message_invalid",
+    },
+    "fifo_open_failure": {"fifo_open_failed"},
+    "fifo_io_failure": {"fifo_read_failed", "fifo_select_failed", "fifo_descriptor_unavailable"},
+    "fifo_timeout": {"fifo_deadline_exceeded"},
+    "negative_pkce_rejection_failure": {
+        "pkce_rejection_inconclusive", "negative_code_stale",
+        "negative_verifier_invalid",
+    },
+    "fixture_validation_failure": {
+        "fixture_path_missing", "fixture_audience_invalid",
+        "fixture_client_invalid", "fixture_credential_invalid",
+        "fixture_direct_grant_invalid", "fixture_flow_invalid",
+        "fixture_mapper_invalid", "fixture_mapper_target_invalid",
+        "fixture_pkce_invalid", "fixture_protocol_invalid",
+        "fixture_realm_invalid", "fixture_redirect_invalid",
+        "fixture_subject_invalid",
+    },
+    "topology_validation_failure": {
+        "database_alias_invalid", "database_publication_invalid",
+        "host_binding_invalid", "keycloak_alias_invalid",
+        "network_membership_invalid", "topology_arguments_missing",
+        "topology_inspection_failed", "unexpected_publication",
+    },
+    "provider_readiness_failure": {
+        "discovery_invalid", "negative_provider_unhealthy",
+        "public_authorization_endpoint_invalid", "public_endpoints_invalid",
+        "public_issuer_invalid", "public_jwks_invalid",
+        "realm_readiness_failed",
+    },
+    "artifact_validation_failure": {
+        "artifact_path_missing", "test_artifact_ambiguous",
+        "test_artifact_invalid",
+    },
+    "rust_log_validation_failure": {
+        "log_path_missing", "rust_diagnostics_missing",
+        "rust_output_not_allowlisted", "rust_test_count_invalid",
+        "rust_test_outcome_invalid",
+    },
+    "diagnostic_protocol_failure": {
+        "diagnostic_contract_invalid", "diagnostic_input_limit",
+        "diagnostic_log_unavailable", "diagnostic_record_too_long",
+    },
+}
+DIAGNOSTIC_CATEGORIES.update(FAILURE_CATEGORIES)
+DIAGNOSTIC_RECORD = re.compile(
+    r"oauth_diag component=(rust_test|python_driver) scenario=(setup|positive|negative) phase=("
+    + "|".join(sorted(RUST_PHASES | PYTHON_PHASES))
+    + r") outcome=(started|succeeded|failed) category=("
+    + "|".join(sorted(DIAGNOSTIC_CATEGORIES))
+    + r")"
+)
+
+
+def failure_category(identifier):
+    for category, identifiers in FAILURE_CATEGORIES.items():
+        if identifier in identifiers:
+            return category
+    return "unexpected_internal_failure"
+
+
 def require(condition, category):
     if not condition:
         raise DriverFailure(category)
 
 
 def parameters(query):
-    pairs = urllib.parse.parse_qsl(query, keep_blank_values=True, strict_parsing=True)
+    try:
+        pairs = urllib.parse.parse_qsl(query, keep_blank_values=True, strict_parsing=True)
+    except ValueError as error:
+        raise DriverFailure("invalid_destination") from error
     names = [key for key, _ in pairs]
     require(len(names) == len(set(names)), "duplicate_query_parameter")
     return dict(pairs)
@@ -128,16 +303,36 @@ def fetch(client, url, purpose, deadline, data=None):
         headers={"Content-Type": "application/x-www-form-urlencoded"} if data is not None else {},
         method="POST" if data is not None else "GET",
     )
+    traced = DIAGNOSTIC_SCENARIO in {"positive", "negative"} and purpose in {"navigation", "login", "callback", "token"}
+    if traced:
+        diagnostic(purpose + "_request", "started")
     try:
         response = client.open(request, timeout=min(5.0, remaining))
     except urllib.error.HTTPError as error:
         response = error
-    with response:
-        status = response.code
-        location = response.headers.get("Location")
-        content_type = response.headers.get_content_type()
-        body = response.read(MAX_BODY + 1)
+    except urllib.error.URLError as error:
+        if isinstance(error.reason, (TimeoutError, socket.timeout)):
+            raise DriverFailure("http_request_timeout") from error
+        if isinstance(error.reason, OSError):
+            raise DriverFailure("http_connection_failure") from error
+        raise DriverFailure("http_transport_unclassified") from error
+    except (TimeoutError, socket.timeout) as error:
+        raise DriverFailure("http_request_timeout") from error
+    except OSError as error:
+        raise DriverFailure("http_connection_failure") from error
+    try:
+        with response:
+            status = response.code
+            location = response.headers.get("Location")
+            content_type = response.headers.get_content_type()
+            body = response.read(MAX_BODY + 1)
+    except (TimeoutError, socket.timeout) as error:
+        raise DriverFailure("http_request_timeout") from error
+    except OSError as error:
+        raise DriverFailure("http_connection_failure") from error
     require(len(body) <= MAX_BODY, "response_too_large")
+    if traced:
+        diagnostic(purpose + "_response", "succeeded")
     return status, location, content_type, body
 
 
@@ -194,102 +389,176 @@ def fixture(path):
 
 
 def callback_response(url, expected_state):
+    diagnostic("callback_parameters", "started")
     _, values = destination(url, "callback")
     require(set(values) <= {"code", "state", "session_state", "iss"}, "callback_parameters_invalid")
     require("error" not in values and values.get("code") and values.get("state") == expected_state, "callback_response_invalid")
     if "iss" in values:
         require(values["iss"] == ISSUER, "callback_issuer_invalid")
+    diagnostic("callback_parameters", "succeeded")
     return values["code"]
 
 
 def login(auth_url, username, password, deadline, deliver, producer=None):
+    diagnostic("login_flow", "started")
     expected_state = authorization_url(auth_url)
+    diagnostic("authorization_url", "succeeded")
     browser = opener(cookies=True)
     url = auth_url
     submitted = False
+    first_request = True
     for _ in range(8):
         if producer is not None:
             require(producer_running(producer), "test_exited_during_login")
+        if first_request:
+            diagnostic("authorization_navigation", "started")
         status, location, content_type, body = fetch(browser, url, "navigation", deadline)
+        if first_request:
+            diagnostic("authorization_navigation", "succeeded")
+            first_request = False
         if status in {301, 302, 303}:
             require(location is not None, "redirect_location_missing")
-            url = urllib.parse.urljoin(url, location)
-            if urllib.parse.urlsplit(url).path == "/callback":
+            diagnostic("redirect_validation", "started")
+            try:
+                url = urllib.parse.urljoin(url, location)
+                callback_target = urllib.parse.urlsplit(url).path == "/callback"
+            except ValueError as error:
+                raise DriverFailure("redirect_resolution_invalid") from error
+            if callback_target:
                 require(submitted, "login_not_completed")
                 code = callback_response(url, expected_state)
+                diagnostic("redirect_validation", "succeeded")
                 if deliver:
+                    diagnostic("callback_delivery", "started")
                     require(producer_running(producer), "test_exited_before_callback")
                     callback_status, callback_location, _, callback_body = fetch(opener(), url, "callback", deadline)
                     require(callback_status == 200 and callback_location is None, "callback_delivery_failed")
                     require(callback_body == b"Authentication received. Return to the CLI.", "callback_body_invalid")
                     print("callback_200", flush=True)
+                    diagnostic("callback_delivery", "succeeded")
+                diagnostic("login_flow", "succeeded")
                 return code
-            destination(url, "navigation")
+            try:
+                destination(url, "navigation")
+            except DriverFailure as error:
+                raise DriverFailure("redirect_target_invalid") from error
+            diagnostic("redirect_validation", "succeeded")
             continue
         require(status == 200 and content_type == "text/html", "authorization_page_invalid")
         require(not submitted, "unexpected_authentication_page")
+        diagnostic("login_form_parse", "started")
         parser = LoginForm()
-        parser.feed(body.decode("utf-8", errors="strict"))
+        try:
+            parser.feed(body.decode("utf-8", errors="strict"))
+        except (UnicodeError, ValueError) as error:
+            raise DriverFailure("login_form_parse_invalid") from error
+        diagnostic("login_form_parse", "succeeded")
         require(len(parser.forms) == 1, "login_form_missing")
         form = parser.forms[0]
-        require(form["method"].lower() == "post" and form["action"], "login_form_invalid")
+        require((form["method"] or "").lower() == "post" and form["action"], "login_form_invalid")
         require({"username", "password"} <= form["inputs"], "login_form_invalid")
-        action = urllib.parse.urljoin(url, form["action"])
-        destination(action, "login")
+        diagnostic("login_form", "succeeded")
+        try:
+            action = urllib.parse.urljoin(url, form["action"])
+        except ValueError as error:
+            raise DriverFailure("invalid_form_action") from error
+        try:
+            destination(action, "login")
+        except DriverFailure as error:
+            raise DriverFailure("invalid_form_action") from error
         require(not ({"username", "password"} & set(form["hidden"])), "login_form_ambiguous")
+        diagnostic("login_action", "succeeded")
         fields = dict(form["hidden"])
         fields.update(username=username, password=password)
         payload = urllib.parse.urlencode(fields).encode("utf-8")
         submitted = True
+        diagnostic("login_submission", "started")
         status, location, _, _ = fetch(browser, action, "login", deadline, payload)
         require(status in {302, 303} and location is not None, "login_not_completed")
-        url = urllib.parse.urljoin(action, location)
-        if urllib.parse.urlsplit(url).path == "/callback":
+        diagnostic("login_submission", "succeeded")
+        diagnostic("redirect_validation", "started")
+        try:
+            url = urllib.parse.urljoin(action, location)
+            callback_target = urllib.parse.urlsplit(url).path == "/callback"
+        except ValueError as error:
+            raise DriverFailure("redirect_resolution_invalid") from error
+        if callback_target:
             code = callback_response(url, expected_state)
+            diagnostic("redirect_validation", "succeeded")
             if deliver:
+                diagnostic("callback_delivery", "started")
                 require(producer_running(producer), "test_exited_before_callback")
                 callback_status, callback_location, _, callback_body = fetch(opener(), url, "callback", deadline)
                 require(callback_status == 200 and callback_location is None, "callback_delivery_failed")
                 require(callback_body == b"Authentication received. Return to the CLI.", "callback_body_invalid")
                 print("callback_200", flush=True)
+                diagnostic("callback_delivery", "succeeded")
+            diagnostic("login_flow", "succeeded")
             return code
-        destination(url, "navigation")
+        try:
+            destination(url, "navigation")
+        except DriverFailure as error:
+            raise DriverFailure("redirect_target_invalid") from error
+        diagnostic("redirect_validation", "succeeded")
     raise DriverFailure("redirect_limit_exceeded")
 
 
 def producer_running(name):
-    outcome = subprocess.run(
-        ["docker", "inspect", "--format", "{{.State.Running}}", name],
-        capture_output=True, text=True, timeout=3, check=False,
-    )
-    return outcome.returncode == 0 and outcome.stdout.strip() == "true"
+    try:
+        outcome = subprocess.run(
+            ["docker", "inspect", "--format", "{{.State.Running}}", name],
+            capture_output=True, text=True, timeout=3, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise DriverFailure("producer_inspection_unavailable") from error
+    if outcome.returncode != 0 or outcome.stdout.strip() not in {"true", "false"}:
+        raise DriverFailure("producer_inspection_unavailable")
+    return outcome.stdout.strip() == "true"
 
 
 def fifo_url(path, container, seconds):
+    diagnostic("fifo_handoff", "started")
     deadline = time.monotonic() + seconds
     expected_uid = os.getuid()
     directory = os.path.dirname(path)
-    folder = os.stat(directory, follow_symlinks=False)
-    item = os.stat(path, follow_symlinks=False)
+    try:
+        folder = os.stat(directory, follow_symlinks=False)
+        item = os.stat(path, follow_symlinks=False)
+    except OSError as error:
+        raise DriverFailure("fifo_path_unavailable") from error
     require(stat.S_ISDIR(folder.st_mode) and folder.st_uid == expected_uid and stat.S_IMODE(folder.st_mode) == 0o700, "fifo_directory_invalid")
     require(stat.S_ISFIFO(item.st_mode) and item.st_uid == expected_uid and stat.S_IMODE(item.st_mode) == 0o600, "fifo_metadata_invalid")
+    diagnostic("fifo_validation", "succeeded")
     while time.monotonic() < deadline:
         require(producer_running(container), "test_exited_before_handoff")
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         try:
-            opened = os.fstat(fd)
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        except OSError as error:
+            raise DriverFailure("fifo_open_failed") from error
+        try:
+            try:
+                opened = os.fstat(fd)
+            except OSError as error:
+                raise DriverFailure("fifo_descriptor_unavailable") from error
             require(stat.S_ISFIFO(opened.st_mode) and opened.st_uid == expected_uid and stat.S_IMODE(opened.st_mode) == 0o600, "fifo_descriptor_invalid")
             require((opened.st_dev, opened.st_ino) == (item.st_dev, item.st_ino), "fifo_descriptor_replaced")
+            diagnostic("fifo_descriptor", "succeeded")
             message = bytearray()
             while time.monotonic() < deadline:
                 require(producer_running(container), "test_exited_during_handoff")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                ready, _, _ = select.select([fd], [], [], min(0.25, remaining))
+                try:
+                    ready, _, _ = select.select([fd], [], [], min(0.25, remaining))
+                except OSError as error:
+                    raise DriverFailure("fifo_select_failed") from error
                 if not ready:
                     continue
-                chunk = os.read(fd, 4097 - len(message))
+                try:
+                    chunk = os.read(fd, 4097 - len(message))
+                except OSError as error:
+                    raise DriverFailure("fifo_read_failed") from error
                 if not chunk and not message:
                     break  # Producer not open yet; reopen without retaining data.
                 require(chunk, "fifo_incomplete_message")
@@ -297,9 +566,17 @@ def fifo_url(path, container, seconds):
                 require(len(message) <= 4096, "fifo_message_too_large")
                 if b"\n" in message:
                     require(message.count(b"\n") == 1 and message.endswith(b"\n"), "fifo_framing_invalid")
-                    return message[:-1].decode("ascii", errors="strict")
+                    try:
+                        value = message[:-1].decode("ascii", errors="strict")
+                    except UnicodeDecodeError as error:
+                        raise DriverFailure("fifo_message_invalid") from error
+                    diagnostic("fifo_handoff", "succeeded")
+                    return value
         finally:
-            os.close(fd)
+            try:
+                os.close(fd)
+            except OSError as error:
+                raise DriverFailure("fifo_descriptor_unavailable") from error
         time.sleep(0.05)
     raise DriverFailure("fifo_deadline_exceeded")
 
@@ -382,16 +659,166 @@ def selected_artifact(path):
     print(relative)
 
 
+TEST_PREFIX = "test georef_cli_authenticates_with_real_keycloak ... "
+TEST_SUMMARY = re.compile(
+    r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; "
+    r"0 filtered out; finished in [0-9]+(?:\.[0-9]+)?s"
+)
+
+
+def diagnostic_record(line, component=None, scenario=None):
+    if len(line.encode("utf-8")) > MAX_DIAGNOSTIC_RECORD:
+        return None
+    match = DIAGNOSTIC_RECORD.fullmatch(line)
+    if match is None:
+        return None
+    actual_component, actual_scenario, phase, outcome, category = match.groups()
+    if component is not None and actual_component != component:
+        return None
+    if scenario is not None and actual_scenario != scenario:
+        return None
+    if actual_component == "rust_test":
+        if actual_scenario != "positive" or phase not in RUST_PHASES:
+            return None
+        if outcome not in {"started", "succeeded"} or category != "none":
+            return None
+    elif phase not in PYTHON_PHASES or actual_scenario not in SCENARIOS:
+        return None
+    return line
+
+
+def rust_marker_from_line(line):
+    if line.startswith(TEST_PREFIX):
+        line = line[len(TEST_PREFIX):]
+    if line.endswith(" ok") and diagnostic_record(line[:-3], "rust_test", "positive"):
+        line = line[:-3]
+    return diagnostic_record(line, "rust_test", "positive")
+
+
+def limited_text(path, limit):
+    with open(path, "rb") as stream:
+        raw = stream.read(limit + 1)
+    require(len(raw) <= limit, "diagnostic_input_limit")
+    return raw.decode("utf-8", errors="strict")
+
+
 def check_log(path):
-    with open(path, "r", encoding="utf-8") as stream:
-        lines = [line.strip() for line in stream]
-    allowed = {"", "running 1 test", "test georef_cli_authenticates_with_real_keycloak ... ok"}
-    summary = re.compile(r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in [0-9.]+s")
-    require(all(line in allowed or summary.fullmatch(line) for line in lines), "rust_output_not_allowlisted")
-    require(lines.count("running 1 test") == 1, "rust_test_count_invalid")
-    require(lines.count("test georef_cli_authenticates_with_real_keycloak ... ok") == 1, "rust_test_outcome_invalid")
-    require(sum(bool(summary.fullmatch(line)) for line in lines) == 1, "rust_test_summary_invalid")
+    lines = limited_text(path, MAX_DIAGNOSTIC_INPUT).splitlines()
+    running = selected = succeeded = summarized = 0
+    markers = set()
+    for line in lines:
+        require(len(line.encode("utf-8")) <= MAX_DIAGNOSTIC_RECORD, "rust_output_not_allowlisted")
+        if not line:
+            continue
+        if line == "running 1 test":
+            running += 1
+            continue
+        if TEST_SUMMARY.fullmatch(line):
+            summarized += 1
+            continue
+        if line.startswith(TEST_PREFIX):
+            selected += 1
+            tail = line[len(TEST_PREFIX):]
+        else:
+            tail = line
+        if tail == "ok":
+            require(selected == 1 and succeeded == 0, "rust_test_outcome_invalid")
+            succeeded += 1
+        elif tail.endswith(" ok") and diagnostic_record(tail[:-3], "rust_test", "positive"):
+            require(selected == 1 and succeeded == 0, "rust_test_outcome_invalid")
+            markers.add(tail[:-3])
+            succeeded += 1
+        elif tail:
+            marker = diagnostic_record(tail, "rust_test", "positive")
+            require(marker is not None, "rust_output_not_allowlisted")
+            markers.add(marker)
+    require(running == 1 and selected == 1, "rust_test_count_invalid")
+    require(succeeded == 1 and summarized == 1, "rust_test_outcome_invalid")
+    require(
+        "oauth_diag component=rust_test scenario=positive phase=test_execution outcome=started category=none" in markers
+        and "oauth_diag component=rust_test scenario=positive phase=protected_state_comparison outcome=succeeded category=none" in markers,
+        "rust_diagnostics_missing",
+    )
     print("rust_test_passed", flush=True)
+
+
+def extract_diagnostics(positive_log, negative_log, require_positive, require_negative):
+    # Fixed markers are short; caps prevent malformed logs from exhausting memory or CI output.
+    # Rust stdin: 64 KiB; each protected driver log: 32 KiB; records: 256 B; output: 60.
+    records = []
+    incomplete = False
+
+    def collect(stream, limit, accept):
+        nonlocal incomplete
+        remaining = limit
+        while remaining:
+            try:
+                raw = stream.readline(min(MAX_DIAGNOSTIC_RECORD + 1, remaining))
+            except OSError:
+                incomplete = True
+                return
+            if not raw:
+                return
+            remaining -= len(raw)
+            if not raw.endswith(b"\n") or len(raw) > MAX_DIAGNOSTIC_RECORD:
+                incomplete = True
+                if not raw.endswith(b"\n"):
+                    while remaining:
+                        try:
+                            chunk = stream.readline(min(MAX_DIAGNOSTIC_RECORD + 1, remaining))
+                        except OSError:
+                            incomplete = True
+                            return
+                        if not chunk:
+                            return
+                        remaining -= len(chunk)
+                        if chunk.endswith(b"\n"):
+                            break
+                continue
+            try:
+                line = raw[:-1].removesuffix(b"\r").decode("utf-8", errors="strict")
+            except UnicodeError:
+                incomplete = True
+                continue
+            record = accept(line)
+            if record is not None:
+                records.append(record)
+        try:
+            if stream.read(1):
+                incomplete = True
+        except OSError:
+            incomplete = True
+
+    collect(sys.stdin.buffer, MAX_DIAGNOSTIC_INPUT, rust_marker_from_line)
+    for scenario, path, required in (
+        ("positive", positive_log, require_positive),
+        ("negative", negative_log, require_negative),
+    ):
+        if path is None:
+            if required:
+                incomplete = True
+            continue
+
+        def accept_driver(line):
+            record = diagnostic_record(line, "python_driver", scenario)
+            if record is not None:
+                return record
+            if line in LEGACY_SUCCESS_MARKERS[scenario]:
+                return line
+            return None
+        try:
+            with open(path, "rb") as stream:
+                collect(stream, MAX_DIAGNOSTIC_FILE, accept_driver)
+        except OSError:
+            incomplete = True
+        if required:
+            if f"oauth_diag component=python_driver scenario={scenario} phase={scenario}_driver outcome=started category=none" not in records:
+                incomplete = True
+    truncated = len(records) > MAX_PUBLISHED_MARKERS
+    published = records[:30] + records[-30:] if truncated else records
+    for record in published:
+        print(record, flush=True)
+    return incomplete, truncated
 
 
 def topology(keycloak, postgres, test_container, private, edge):
@@ -418,17 +845,23 @@ def topology(keycloak, postgres, test_container, private, edge):
 
 
 def main():
+    global DIAGNOSTIC_SCENARIO
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("fixture", "ready", "positive", "negative", "artifact", "check-log", "topology"))
+    parser.add_argument("mode", choices=("fixture", "ready", "positive", "negative", "artifact", "check-log", "topology", "extract"))
     parser.add_argument("--fixture")
     parser.add_argument("--fifo")
     parser.add_argument("--test-container")
     parser.add_argument("--file")
+    parser.add_argument("--positive-log")
+    parser.add_argument("--negative-log")
+    parser.add_argument("--require-positive", action="store_true")
+    parser.add_argument("--require-negative", action="store_true")
     parser.add_argument("--keycloak-container")
     parser.add_argument("--postgres-container")
     parser.add_argument("--private-network")
     parser.add_argument("--edge-network")
     args = parser.parse_args()
+    DIAGNOSTIC_SCENARIO = args.mode if args.mode in {"positive", "negative"} else "setup"
     if args.mode == "artifact":
         require(args.file is not None, "artifact_path_missing")
         selected_artifact(args.file)
@@ -440,26 +873,45 @@ def main():
     elif args.mode == "topology":
         require(all((args.keycloak_container, args.postgres_container, args.test_container, args.private_network, args.edge_network)), "topology_arguments_missing")
         topology(args.keycloak_container, args.postgres_container, args.test_container, args.private_network, args.edge_network)
+    elif args.mode == "extract":
+        try:
+            incomplete, truncated = extract_diagnostics(
+                args.positive_log, args.negative_log,
+                args.require_positive, args.require_negative,
+            )
+            if incomplete:
+                sys.exit(2)
+            if truncated:
+                sys.exit(3)
+        except (DriverFailure, OSError, UnicodeError):
+            sys.exit(2)
     else:
         require(args.fixture is not None, "fixture_path_missing")
         username, password = fixture(args.fixture)
         if args.mode == "fixture":
             print("client_fixture_verified", flush=True)
         elif args.mode == "positive":
+            diagnostic("positive_driver", "started")
             require(args.fifo is not None and args.test_container is not None, "fifo_path_missing")
             url = fifo_url(args.fifo, args.test_container, 30)
             login(url, username, password, time.monotonic() + 120, deliver=True, producer=args.test_container)
+            diagnostic("positive_driver", "succeeded")
             print("login_completed", flush=True)
         else:
+            diagnostic("negative_driver", "started")
             negative(username, password, 60)
+            diagnostic("negative_driver", "succeeded")
 
 
 if __name__ == "__main__":
     try:
         main()
     except DriverFailure as error:
-        print("driver_failed=" + str(error), file=sys.stderr)
+        category = failure_category(str(error))
+        diagnostic("driver", "failed", category)
+        print("driver_failed=" + category, file=sys.stderr)
         sys.exit(1)
     except Exception:
-        print("driver_failed=unexpected", file=sys.stderr)
+        diagnostic("driver", "failed", "unexpected_internal_failure")
+        print("driver_failed=unexpected_internal_failure", file=sys.stderr)
         sys.exit(1)
