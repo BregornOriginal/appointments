@@ -200,6 +200,17 @@ DIAGNOSTIC_RECORD = re.compile(
     + "|".join(sorted(DIAGNOSTIC_CATEGORIES))
     + r")"
 )
+LOGIN_RESPONSE_CONTENT_TYPES = {"html", "json", "plain_text", "other", "absent", "unknown"}
+LOGIN_RESPONSE_PRESENCE = {"present", "absent", "unknown"}
+LOGIN_RESPONSE_FORMS = {"kc-otp-login-form", "kc-passwd-update-form"}
+LOGIN_RESPONSE_RECORD = re.compile(
+    r"oauth_diag component=python_driver scenario=(positive|negative) "
+    r"phase=login_response_metadata outcome=observed "
+    r"status=([1-5][0-9]{2}) location=(present|absent|unknown) "
+    r"content_type=(html|json|plain_text|other|absent|unknown) "
+    r"login_form=(present|absent|unknown) "
+    r"additional_form=(present|absent|unknown) error=unknown"
+)
 
 
 def failure_category(identifier):
@@ -293,7 +304,7 @@ def opener(cookies=False):
     return urllib.request.build_opener(*handlers)
 
 
-def fetch(client, url, purpose, deadline, data=None):
+def fetch(client, url, purpose, deadline, data=None, response_observer=None):
     destination(url, purpose)
     remaining = deadline - time.monotonic()
     require(remaining > 0, "http_deadline_exceeded")
@@ -324,6 +335,7 @@ def fetch(client, url, purpose, deadline, data=None):
         with response:
             status = response.code
             location = response.headers.get("Location")
+            content_type_present = response.headers.get("Content-Type") is not None
             content_type = response.headers.get_content_type()
             body = response.read(MAX_BODY + 1)
     except (TimeoutError, socket.timeout) as error:
@@ -331,6 +343,12 @@ def fetch(client, url, purpose, deadline, data=None):
     except OSError as error:
         raise DriverFailure("http_connection_failure") from error
     require(len(body) <= MAX_BODY, "response_too_large")
+    if response_observer is not None:
+        try:
+            response_observer(status, location is not None, content_type_present, content_type, body)
+        except Exception:
+            # Diagnostics cannot replace the authentication result.
+            pass
     if traced:
         diagnostic(purpose + "_response", "succeeded")
     return status, location, content_type, body
@@ -360,6 +378,47 @@ class LoginForm(html.parser.HTMLParser):
         if tag == "form" and self.current is not None:
             self.forms.append(self.current)
             self.current = None
+
+
+class LoginResponseForms(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.identifiers = set()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "form":
+            self.identifiers.add(dict(attrs).get("id"))
+
+
+def login_response_metadata(status, has_location, has_content_type, content_type, body):
+    if type(status) is not int or not 100 <= status <= 599:
+        return
+    kind = "absent" if not has_content_type else {
+        "text/html": "html", "application/json": "json", "text/plain": "plain_text",
+    }.get(content_type, "other")
+    if kind not in LOGIN_RESPONSE_CONTENT_TYPES:
+        kind = "unknown"
+    login_form = additional_form = "unknown"
+    if kind == "html":
+        try:
+            forms = LoginResponseForms()
+            forms.feed(body.decode("utf-8", errors="strict"))
+            forms.close()
+            login_form = "present" if "kc-form-login" in forms.identifiers else "absent"
+            additional_form = "present" if forms.identifiers & LOGIN_RESPONSE_FORMS else "absent"
+        except (UnicodeError, ValueError):
+            pass
+    location = "present" if has_location else "absent"
+    if location not in LOGIN_RESPONSE_PRESENCE or login_form not in LOGIN_RESPONSE_PRESENCE or additional_form not in LOGIN_RESPONSE_PRESENCE:
+        return
+    record = (
+        f"oauth_diag component=python_driver scenario={DIAGNOSTIC_SCENARIO} "
+        f"phase=login_response_metadata outcome=observed status={status} "
+        f"location={location} content_type={kind} login_form={login_form} "
+        f"additional_form={additional_form} error=unknown"
+    )
+    if len(record.encode("utf-8")) <= MAX_DIAGNOSTIC_RECORD and diagnostic_record(record, "python_driver", DIAGNOSTIC_SCENARIO):
+        print(record, flush=True)
 
 
 def fixture(path):
@@ -473,7 +532,10 @@ def login(auth_url, username, password, deadline, deliver, producer=None):
         payload = urllib.parse.urlencode(fields).encode("utf-8")
         submitted = True
         diagnostic("login_submission", "started")
-        status, location, _, _ = fetch(browser, action, "login", deadline, payload)
+        status, location, _, _ = fetch(
+            browser, action, "login", deadline, payload,
+            response_observer=login_response_metadata,
+        )
         require(status in {302, 303} and location is not None, "login_not_completed")
         diagnostic("login_submission", "succeeded")
         diagnostic("redirect_validation", "started")
@@ -669,6 +731,12 @@ TEST_SUMMARY = re.compile(
 def diagnostic_record(line, component=None, scenario=None):
     if len(line.encode("utf-8")) > MAX_DIAGNOSTIC_RECORD:
         return None
+    metadata = LOGIN_RESPONSE_RECORD.fullmatch(line)
+    if metadata is not None:
+        actual_scenario = metadata.group(1)
+        if component not in (None, "python_driver") or scenario not in (None, actual_scenario):
+            return None
+        return line
     match = DIAGNOSTIC_RECORD.fullmatch(line)
     if match is None:
         return None
