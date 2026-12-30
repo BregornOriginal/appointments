@@ -1,0 +1,557 @@
+name: Georef OAuth Integration
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  georef-oauth-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Execute focused disposable OAuth integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&2
+          command -v python3 >/dev/null
+          command -v docker >/dev/null
+          run_key="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          base="bookflow-oauth-${run_key}"
+          label="com.bookflow.oauth-run=${run_key}"
+          private="${base}-private"
+          edge="${base}-edge"
+          keycloak="${base}-keycloak"
+          postgres="${base}-postgres"
+          build="${base}-build"
+          test_container="${base}-test"
+          database="bookflow_oauth_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+          role="bookflow_oauth_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+          work=''
+          volume_manifest="$RUNNER_TEMP/${base}.volumes"
+          runner_uid="$(id -u)"
+          runner_gid="$(id -g)"
+          owned=false
+          phase=preflight
+
+          volume_baseline() {
+            docker volume ls --format '{{.Name}}' >"$work/volumes.before-$1"
+          }
+          record_volumes() {
+            local name="$1" baseline="$work/volumes.before-$1" mounts volume current
+            current="$(docker volume ls --format '{{.Name}}')" || return 1
+            mounts="$(docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{println}}{{end}}{{end}}' "$name")" || return 1
+            while IFS= read -r volume; do
+              [[ -z "$volume" ]] && continue
+              if grep -Fxq -- "$volume" "$baseline"; then return 1; fi
+              if ! grep -Fxq -- "$volume" <<<"$current"; then return 1; fi
+              printf '%s\n' "$volume" >>"$volume_manifest" || return 1
+            done <<<"$mounts"
+          }
+
+          capture_diagnostics() {
+            local inventory identity actual_label state exit_code extra
+            local container_owned=false
+            local -a extraction_status required_logs=()
+            if inventory="$(timeout --signal=TERM --kill-after=2s 5s docker container ls -a --filter "name=^/${test_container}$" --format '{{.Names}}' 2>/dev/null)"; then
+              if [[ -z "$inventory" ]]; then
+                echo 'oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=absent category=none' >&3
+              elif [[ "$inventory" == "$test_container" ]]; then
+                if actual_label="$(timeout --signal=TERM --kill-after=2s 5s docker inspect --format '{{index .Config.Labels "com.bookflow.oauth-run"}}' "$test_container" 2>/dev/null)"; then
+                  if [[ "$actual_label" == "$run_key" ]]; then
+                    if identity="$(timeout --signal=TERM --kill-after=2s 5s docker inspect --format '{{.State.Status}}|{{.State.ExitCode}}' "$test_container" 2>/dev/null)"; then
+                      IFS='|' read -r state exit_code extra <<<"$identity"
+                      if [[ -n "$extra" ]]; then
+                        echo 'oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=unavailable category=docker_inspection_failure' >&3
+                        diagnostic_failed=1
+                      else
+                        container_owned=true
+                        case "$state" in
+                          exited)
+                            if [[ "$exit_code" =~ ^(0|[1-9][0-9]{0,2})$ ]] && (( 10#$exit_code <= 255 )); then
+                              echo "oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=exited category=none exit_code=$exit_code" >&3
+                            else
+                              echo 'oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=unavailable category=docker_inspection_failure' >&3
+                              diagnostic_failed=1
+                            fi
+                            ;;
+                          created|running|paused|restarting|removing|dead)
+                            echo "oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=$state category=none" >&3
+                            ;;
+                          *)
+                            echo 'oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=unavailable category=unrecognized_state' >&3
+                            diagnostic_failed=1
+                            ;;
+                        esac
+                      fi
+                    else
+                      echo 'oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=unavailable category=docker_inspection_failure' >&3
+                      diagnostic_failed=1
+                    fi
+                  else
+                    echo 'oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=unavailable category=ownership_mismatch' >&3
+                    diagnostic_failed=1
+                  fi
+                else
+                  echo 'oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=unavailable category=docker_inspection_failure' >&3
+                  diagnostic_failed=1
+                fi
+              else
+                echo 'oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=unavailable category=docker_inventory_failure' >&3
+                diagnostic_failed=1
+              fi
+            else
+              echo 'oauth_diag component=workflow scenario=positive phase=rust_lifecycle outcome=unavailable category=docker_inventory_failure' >&3
+              diagnostic_failed=1
+            fi
+
+            if [[ -z "$work" || ! -d "$work" ]]; then
+              echo 'oauth_diag component=workflow scenario=positive phase=diagnostic_extraction outcome=unavailable category=workspace_unavailable' >&3
+              diagnostic_failed=1
+              return
+            fi
+            case "$phase" in
+              positive_oauth|rust_result_verification|negative_pkce)
+                required_logs+=(--require-positive)
+                ;;
+            esac
+            if [[ "$phase" == negative_pkce ]]; then required_logs+=(--require-negative); fi
+            if [[ "$container_owned" == true ]]; then
+              timeout --signal=TERM --kill-after=2s 8s docker logs "$test_container" 2>&1 |
+                timeout --signal=TERM --kill-after=2s 12s python3 scripts/georef-cli-oauth-driver.py extract \
+                  --positive-log "$work/positive.log" --negative-log "$work/negative.log" \
+                  "${required_logs[@]}" >&3 2>>"$work/diagnostics.err"
+              extraction_status=("${PIPESTATUS[@]}")
+              if (( extraction_status[0] == 141 && extraction_status[1] != 0 )); then
+                echo 'oauth_diag component=workflow scenario=positive phase=rust_logs outcome=incomplete category=bounded_termination' >&3
+                diagnostic_failed=1
+              elif (( extraction_status[0] != 0 )); then
+                echo 'oauth_diag component=workflow scenario=positive phase=rust_logs outcome=unavailable category=docker_log_failure' >&3
+                diagnostic_failed=1
+              fi
+              if (( extraction_status[1] == 3 )); then
+                echo 'oauth_diag component=workflow scenario=positive phase=diagnostic_extraction outcome=incomplete category=marker_truncation' >&3
+                diagnostic_failed=1
+              elif (( extraction_status[1] != 0 )); then
+                echo 'oauth_diag component=workflow scenario=positive phase=diagnostic_extraction outcome=incomplete category=parser_failure' >&3
+                diagnostic_failed=1
+              fi
+            else
+              timeout --signal=TERM --kill-after=2s 12s python3 scripts/georef-cli-oauth-driver.py extract \
+                --positive-log "$work/positive.log" --negative-log "$work/negative.log" \
+                "${required_logs[@]}" </dev/null >&3 2>>"$work/diagnostics.err"
+              extraction_status=("$?")
+              if (( extraction_status[0] == 3 )); then
+                echo 'oauth_diag component=workflow scenario=positive phase=diagnostic_extraction outcome=incomplete category=marker_truncation' >&3
+                diagnostic_failed=1
+              elif (( extraction_status[0] != 0 )); then
+                echo 'oauth_diag component=workflow scenario=positive phase=diagnostic_extraction outcome=incomplete category=parser_failure' >&3
+                diagnostic_failed=1
+              fi
+            fi
+            if (( diagnostic_failed == 0 )); then
+              echo 'oauth_diag component=workflow scenario=positive phase=diagnostic_extraction outcome=succeeded category=none' >&3
+            fi
+          }
+
+          cleanup() {
+            original=$?
+            trap - EXIT INT TERM
+            set +e
+            failed=0
+            diagnostic_failed=0
+            capture_diagnostics
+            if ! docker info >/dev/null 2>&1; then failed=1; fi
+            if [[ "$owned" == true ]]; then
+              containers="$(docker container ls -a --format '{{.Names}}' 2>/dev/null)" || failed=1
+              networks="$(docker network ls --format '{{.Name}}' 2>/dev/null)" || failed=1
+              if [[ "$failed" -eq 0 ]]; then
+                for name in "$test_container" "$build" "$keycloak" "$postgres"; do
+                  if grep -Fxq -- "$name" <<<"$containers"; then
+                    actual_label="$(docker inspect --format '{{index .Config.Labels "com.bookflow.oauth-run"}}' "$name" 2>/dev/null)" || { failed=1; continue; }
+                    if [[ "$actual_label" != "$run_key" ]]; then failed=1; continue; fi
+                    mounts="$(docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{println}}{{end}}{{end}}' "$name" 2>/dev/null)" || { failed=1; continue; }
+                    exclusive=true
+                    while IFS= read -r volume; do
+                      [[ -z "$volume" ]] && continue
+                      if [[ ! -f "$work/volumes.before-$name" ]] || grep -Fxq -- "$volume" "$work/volumes.before-$name"; then
+                        failed=1; exclusive=false; continue
+                      fi
+                      printf '%s\n' "$volume" >>"$volume_manifest" || failed=1
+                      users="$(docker container ls -a --filter "volume=$volume" --format '{{.Names}}' 2>/dev/null)" || { failed=1; exclusive=false; break; }
+                      while IFS= read -r user; do
+                        [[ -z "$user" ]] && continue
+                        user_label="$(docker inspect --format '{{index .Config.Labels "com.bookflow.oauth-run"}}' "$user" 2>/dev/null)" || { failed=1; exclusive=false; break; }
+                        if [[ "$user_label" != "$run_key" ]]; then failed=1; exclusive=false; break; fi
+                      done <<<"$users"
+                    done <<<"$mounts"
+                    if [[ "$exclusive" != true ]]; then continue; fi
+                    docker rm -fv "$name" >/dev/null 2>&1 || failed=1
+                  fi
+                done
+                for name in "$edge" "$private"; do
+                  if grep -Fxq -- "$name" <<<"$networks"; then
+                    actual_label="$(docker network inspect --format '{{index .Labels "com.bookflow.oauth-run"}}' "$name" 2>/dev/null)" || { failed=1; continue; }
+                    if [[ "$actual_label" == "$run_key" ]]; then
+                      docker network rm "$name" >/dev/null 2>&1 || failed=1
+                    else
+                      failed=1
+                    fi
+                  fi
+                done
+              fi
+              remaining_containers="$(docker container ls -a --filter "label=$label" --format '{{.Names}}' 2>/dev/null)" || failed=1
+              remaining_networks="$(docker network ls --filter "label=$label" --format '{{.Name}}' 2>/dev/null)" || failed=1
+              remaining_volumes="$(docker volume ls --format '{{.Name}}' 2>/dev/null)" || failed=1
+              if [[ -n "$remaining_containers" || -n "$remaining_networks" ]]; then failed=1; fi
+              if [[ -f "$volume_manifest" ]]; then
+                while IFS= read -r volume; do
+                  if [[ -n "$volume" ]] && grep -Fxq -- "$volume" <<<"$remaining_volumes"; then failed=1; fi
+                done <"$volume_manifest"
+                for name in "$keycloak" "$postgres" "$build" "$test_container"; do
+                  if [[ -f "$work/volumes.before-$name" ]]; then
+                    while IFS= read -r volume; do
+                      [[ -z "$volume" ]] && continue
+                      if ! grep -Fxq -- "$volume" "$work/volumes.before-$name" &&
+                         ! grep -Fxq -- "$volume" "$volume_manifest"; then failed=1; fi
+                    done <<<"$remaining_volumes"
+                  fi
+                done
+              else
+                failed=1
+              fi
+            fi
+            if [[ -n "$work" && -d "$work" ]]; then
+              resolved="$(realpath "$work")"
+              runner_temp="$(realpath "$RUNNER_TEMP")"
+              if [[ "$resolved" == "$runner_temp"/"${base}".* ]]; then
+                rm -rf -- "$resolved" || failed=1
+                if [[ -e "$resolved" ]]; then failed=1; fi
+              else
+                failed=1
+              fi
+            fi
+            if [[ "$failed" -eq 0 ]]; then
+              echo 'cleanup_verified'
+            else
+              echo 'cleanup_failed phase=resource_cleanup' >&3
+            fi
+            if [[ "$original" -ne 0 ]]; then echo "focused_oauth_failed phase=$phase exit=$original" >&3; fi
+            if [[ "$original" -ne 0 ]]; then exit "$original"; fi
+            if [[ "$failed" -ne 0 || "$diagnostic_failed" -ne 0 ]]; then exit 1; fi
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+
+          phase=preflight
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "checkout_sha=$GITHUB_SHA run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT job=$GITHUB_JOB"
+          server_version="$(docker version --format '{{.Server.Version}}')"
+          major="${server_version%%.*}"
+          [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 28 ))
+          existing_containers="$(docker container ls -a --format '{{.Names}}' 2>/dev/null)" || exit 1
+          existing_networks="$(docker network ls --format '{{.Name}}' 2>/dev/null)" || exit 1
+          for name in "$keycloak" "$postgres" "$build" "$test_container"; do
+            if grep -Fxq -- "$name" <<<"$existing_containers"; then exit 1; fi
+          done
+          for name in "$private" "$edge"; do
+            if grep -Fxq -- "$name" <<<"$existing_networks"; then exit 1; fi
+          done
+          python3 - <<'PY'
+          import socket
+          for port in (8180, 18082):
+              with socket.socket() as sock:
+                  sock.bind(('127.0.0.1', port))
+          PY
+          phase=workspace_initialization
+          work="$(mktemp -d "$RUNNER_TEMP/${base}.XXXXXXXX")"
+          exec 2>>"$work/diagnostics.err"
+          ( set -o noclobber; : >"$volume_manifest" )
+          chmod 0600 "$volume_manifest"
+          mkdir "$work/handoff" "$work/target" "$work/cargo-home"
+          mkdir "$work/cargo-home/tmp"
+          chmod 0700 "$work/handoff"
+          test "$(stat -c %u:%g "$work")" = "$runner_uid:$runner_gid"
+          test -w "$work/target" && test -w "$work/cargo-home"
+          mkfifo -m 0600 "$work/handoff/url.pipe"
+          python3 scripts/georef-cli-oauth-driver.py fixture --fixture infra/keycloak/realm-bookflow-local.json
+          owned=true
+          phase=network_creation
+          docker network create --driver bridge --internal --label "$label" "$private" >/dev/null
+          docker network create --driver bridge --label "$label" "$edge" >/dev/null
+
+          phase=image_identity
+          keycloak_image='quay.io/keycloak/keycloak:26.8.2@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51'
+          postgres_image='postgres:17.12-alpine'
+          rust_image='rust:1.88.0-bookworm'
+          docker pull "$keycloak_image" >/dev/null
+          docker pull "$postgres_image" >/dev/null
+          docker pull "$rust_image" >/dev/null
+          repo_digests="$(docker image inspect --format '{{json .RepoDigests}}' "$keycloak_image")"
+          keycloak_digest_ref="${keycloak_image/:26.8.2@/@}"
+          [[ "$repo_digests" == *"\"$keycloak_digest_ref\""* ]]
+          keycloak_id="$(docker image inspect --format '{{.Id}}' "$keycloak_image")"
+          postgres_id="$(docker image inspect --format '{{.Id}}' "$postgres_image")"
+          rust_id="$(docker image inspect --format '{{.Id}}' "$rust_image")"
+          echo "keycloak_image=$keycloak_image id=$keycloak_id"
+          echo "postgres_image=$postgres_image id=$postgres_id"
+          echo "rust_image=$rust_image id=$rust_id"
+          phase=keycloak_startup
+          export KC_BOOTSTRAP_ADMIN_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+          volume_baseline "$keycloak"
+          docker run -d --name "$keycloak" --label "$label" \
+            --network "name=$private,alias=keycloak" --network "$edge" \
+            -p 127.0.0.1:8180:8080 \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/infra/keycloak/realm-bookflow-local.json,dst=/opt/keycloak/data/import/bookflow-local-realm.json,readonly" \
+            -e KC_BOOTSTRAP_ADMIN_USERNAME=oauth-ci-admin -e KC_BOOTSTRAP_ADMIN_PASSWORD \
+            -e KC_HTTP_PORT=8080 -e KC_HOSTNAME=http://localhost:8180 \
+            -e KC_HOSTNAME_STRICT=true -e KC_HOSTNAME_BACKCHANNEL_DYNAMIC=true \
+            "$keycloak_id" start-dev --import-realm >/dev/null
+          record_volumes "$keycloak"
+          test "$(docker inspect --format '{{.Image}}' "$keycloak")" = "$keycloak_id"
+          keycloak_version="$(docker exec "$keycloak" /opt/keycloak/bin/kc.sh --version)"
+          [[ "$keycloak_version" == *'26.8.2'* ]]
+          echo 'keycloak_version_verified=26.8.2'
+          python3 scripts/georef-cli-oauth-driver.py ready
+
+          phase=postgres_startup
+          export POSTGRES_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+          volume_baseline "$postgres"
+          docker run -d --name "$postgres" --label "$label" \
+            --network "name=$private,alias=database" \
+            -e POSTGRES_USER=oauth_admin -e POSTGRES_DB=postgres -e POSTGRES_PASSWORD \
+            "$postgres_id" >/dev/null
+          record_volumes "$postgres"
+          test "$(docker inspect --format '{{.Image}}' "$postgres")" = "$postgres_id"
+          ready=false
+          for _ in {1..60}; do
+            if docker exec "$postgres" pg_isready -U oauth_admin -d postgres >/dev/null 2>&1; then ready=true; break; fi
+            sleep 1
+          done
+          [[ "$ready" == true ]]
+          phase=database_preparation
+          admin_psql() {
+            docker exec -i "$postgres" sh -c 'export PGPASSWORD="$POSTGRES_PASSWORD"; exec psql -X -h 127.0.0.1 -U oauth_admin -d postgres -v ON_ERROR_STOP=1 "$@"' sh "$@"
+          }
+          test "$(admin_psql -Atqc "SELECT current_database() || '|' || current_user || '|' || current_setting('server_version_num')")" = 'postgres|oauth_admin|170012'
+          test "$(admin_psql -Atqc "SELECT count(*) FROM pg_roles WHERE rolname='$role'")" = 0
+          test "$(admin_psql -Atqc "SELECT count(*) FROM pg_database WHERE datname='$database'")" = 0
+          role_password="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+          if ! printf "CREATE ROLE %s LOGIN PASSWORD '%s';\nCREATE DATABASE %s OWNER %s;\n" "$role" "$role_password" "$database" "$role" | admin_psql >"$work/psql.out" 2>"$work/psql.err"; then
+            echo 'disposable_database_preparation_failed' >&3
+            exit 1
+          fi
+          test "$(admin_psql -Atqc "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname='$database'")" = "$role"
+          test "$(admin_psql -Atqc "SELECT rolcanlogin AND NOT rolsuper AND NOT rolcreaterole AND NOT rolcreatedb FROM pg_roles WHERE rolname='$role'")" = t
+          echo 'disposable_database_verified'
+
+          phase=compilation
+          volume_baseline "$build"
+          if timeout --signal=TERM --kill-after=5s 900s docker run --name "$build" --label "$label" \
+            --user "$runner_uid:$runner_gid" --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --network "$edge" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/backend,dst=/workspace,readonly" \
+            --mount "type=bind,src=$work/target,dst=/build-target" \
+            --mount "type=bind,src=$work/cargo-home,dst=/cargo-home" \
+            -w /workspace -e HOME=/cargo-home -e CARGO_HOME=/cargo-home -e TMPDIR=/cargo-home/tmp -e CARGO_TARGET_DIR=/build-target \
+            "$rust_id" cargo test --locked --test georef_cli_oauth --no-run --message-format=json \
+            >"$work/cargo.json" 2>"$work/cargo.err"; then
+            build_status=0
+          else
+            build_status=$?
+          fi
+          if (( build_status != 0 )); then
+            build_state=''
+            if build_identity_state="$(timeout --signal=TERM --kill-after=2s 10s docker inspect --format '{{index .Config.Labels "com.bookflow.oauth-run"}}|{{.State.Status}}' "$build" 2>>"$work/diagnostics.err")"; then
+              if [[ "$build_identity_state" == "$run_key|"* ]]; then
+                build_state="${build_identity_state#*|}"
+              fi
+            fi
+            echo "focused_build_failed status=$build_status" >&3
+            python3 - "$build_status" "$build_state" "$work/cargo.json" "$work/cargo.err" >&3 2>>"$work/diagnostics.err" <<'PY' || echo 'build_failure_category=unclassified basis=classifier_unavailable' >&3
+          import json
+          import sys
+
+          status = int(sys.argv[1])
+          state = sys.argv[2]
+          try:
+              with open(sys.argv[3], 'rb') as source:
+                  cargo_json = source.read(8 * 1024 * 1024)
+          except OSError:
+              cargo_json = b''
+          try:
+              with open(sys.argv[4], 'rb') as source:
+                  stderr = source.read(128 * 1024).decode('utf-8', errors='replace').lower()
+          except OSError:
+              stderr = ''
+
+          compiler_error = False
+          for line in cargo_json.splitlines():
+              try:
+                  entry = json.loads(line)
+              except (ValueError, UnicodeError):
+                  continue
+              if isinstance(entry, dict) and entry.get('reason') == 'compiler-message':
+                  message = entry.get('message')
+                  if isinstance(message, dict) and message.get('level') == 'error':
+                      compiler_error = True
+                      break
+
+          docker_error = stderr.startswith(('docker:', 'error response from daemon:'))
+          mount_or_permission = (
+              any(pattern in stderr for pattern in (
+                  'invalid mount config', 'error while creating mount source path',
+                  'read-only file system'))
+              or ('permission denied' in stderr and (
+                  docker_error or 'error: failed to create directory' in stderr)))
+          dependency_resolution = any(pattern in stderr for pattern in (
+              'error: failed to select a version for', 'error: failed to get',
+              'error: failed to download', 'error: no matching package named',
+              'error: failed to load source for a dependency'))
+          toolchain_initialization = any(pattern in stderr for pattern in (
+              'rustup could not choose a version', 'no default toolchain configured',
+              'toolchain is not installed'))
+
+          detail = None
+          if mount_or_permission:
+              details = []
+              missing_source = ('invalid mount config for type "bind": '
+                                'bind source path does not exist') in stderr
+              if missing_source:
+                  details.append('missing_bind_source')
+              elif 'invalid mount config' in stderr:
+                  details.append('invalid_mount_spec')
+              if ('mounting ' in stderr and ' to rootfs ' in stderr
+                      and 'read-only file system' in stderr):
+                  details.append('readonly_during_mount_setup')
+              if 'permission denied' in stderr:
+                  details.append('permission_denied')
+              if 'oci runtime create failed' in stderr or 'runc create failed' in stderr:
+                  details.append('oci_runtime_initialization')
+              if len(details) > 1:
+                  detail = 'mount_or_permission_ambiguous'
+              elif details:
+                  detail = details[0]
+              elif docker_error:
+                  detail = 'docker_startup_unclassified'
+              else:
+                  detail = 'mount_or_permission_ambiguous'
+
+          if status == 124:
+              category, basis = 'timeout', 'exit_status'
+          elif status == 137:
+              category, basis = 'killed_or_timeout', 'ambiguous_exit_status'
+          elif compiler_error and status not in (125, 126, 127):
+              category, basis = 'rust_compilation', 'cargo_structured'
+          elif mount_or_permission:
+              category, basis = 'mount_or_permission', 'stderr_heuristic'
+          elif dependency_resolution:
+              category, basis = 'dependency_resolution', 'stderr_heuristic'
+          elif toolchain_initialization:
+              category, basis = 'toolchain_initialization', 'stderr_heuristic'
+          elif status in (125, 126, 127) and stderr.startswith('timeout:'):
+              category, basis = 'supervisor_invocation', 'stderr_heuristic'
+          elif status == 125 and not state and docker_error:
+              category, basis = 'container_creation', 'docker_status_and_stderr_heuristic'
+          elif status in (125, 126, 127) and state == 'created':
+              category, basis = 'container_startup', 'docker_status_and_state_heuristic'
+          elif status in (125, 126, 127) and docker_error:
+              category, basis = 'container_startup_or_execution', 'docker_status_and_stderr_heuristic'
+          else:
+              category, basis = 'unclassified', 'insufficient_evidence'
+          print(f'build_failure_category={category} basis={basis}')
+          if category == 'mount_or_permission':
+              print(f'build_failure_detail={detail} basis=stderr_heuristic')
+          PY
+            exit "$build_status"
+          fi
+          record_volumes "$build"
+          phase=artifact_validation
+          relative="$(python3 scripts/georef-cli-oauth-driver.py artifact --file "$work/cargo.json")"
+          executable="$work/target/$relative"
+          test -f "$executable" && test -x "$executable"
+          test "$(stat -c %F "$executable")" = 'regular file'
+          test "$(stat -c %u:%g "$executable")" = "$runner_uid:$runner_gid"
+          test -r "$executable" && test -w "$(dirname "$executable")"
+          find "$work" -type d -print0 >"$work/directories.list"
+          while IFS= read -r -d '' directory; do
+            test "$(stat -c %u "$directory")" = "$runner_uid"
+            test -w "$directory" && test -x "$directory"
+          done <"$work/directories.list"
+          echo 'focused_test_compiled'
+          export DATABASE_URL="postgres://$role:$role_password@database:5432/$database"
+          export OAUTH_EXPECTED_DATABASE="$database" OAUTH_EXPECTED_ROLE="$role"
+          export OAUTH_RUNNER_UID="$runner_uid"
+          export BOOKFLOW_AUTH_DISCOVERY_URL='http://keycloak:8080/realms/bookflow-local/.well-known/openid-configuration'
+          export BOOKFLOW_AUTH_ALLOW_HTTP=true
+          export BOOKFLOW_AUTH_ALLOWED_JWKS_ORIGIN='http://keycloak:8080/'
+          export BOOKFLOW_AUTH_ISSUER='http://localhost:8180/realms/bookflow-local'
+          export BOOKFLOW_AUTH_AUDIENCE='bookflow-api'
+          export BOOKFLOW_ADMIN_BOOTSTRAP_ENABLED=false
+          phase=test_container_startup
+          volume_baseline "$test_container"
+          docker run -d --name "$test_container" --label "$label" \
+            --user "$runner_uid:$runner_gid" --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --network "name=$private" --network "$edge" -p 127.0.0.1:18082:18082 \
+            --mount "type=bind,src=$executable,dst=/usr/local/bin/georef_cli_oauth,readonly" \
+            --mount "type=bind,src=$work/handoff,dst=/handoff" \
+            -e DATABASE_URL -e OAUTH_EXPECTED_DATABASE -e OAUTH_EXPECTED_ROLE -e OAUTH_RUNNER_UID \
+            -e BOOKFLOW_AUTH_DISCOVERY_URL -e BOOKFLOW_AUTH_ALLOW_HTTP \
+            -e BOOKFLOW_AUTH_ALLOWED_JWKS_ORIGIN -e BOOKFLOW_AUTH_ISSUER \
+            -e BOOKFLOW_AUTH_AUDIENCE -e BOOKFLOW_ADMIN_BOOTSTRAP_ENABLED \
+            -e RUST_BACKTRACE=0 -e RUST_LOG=off \
+            "$rust_id" /usr/local/bin/georef_cli_oauth \
+            georef_cli_authenticates_with_real_keycloak --ignored --exact --test-threads=1 --no-capture
+          record_volumes "$test_container"
+
+          phase=topology_verification
+          python3 scripts/georef-cli-oauth-driver.py topology \
+            --keycloak-container "$keycloak" --postgres-container "$postgres" \
+            --test-container "$test_container" --private-network "$private" --edge-network "$edge"
+          phase=positive_oauth
+          timeout --signal=TERM --kill-after=5s 175s \
+            python3 scripts/georef-cli-oauth-driver.py positive \
+              --fixture infra/keycloak/realm-bookflow-local.json \
+              --fifo "$work/handoff/url.pipe" --test-container "$test_container" \
+              >"$work/positive.log" 2>>"$work/diagnostics.err"
+          phase=rust_result_verification
+          test_exit="$(timeout --signal=TERM --kill-after=5s 20s docker wait "$test_container")"
+          test "$test_exit" = 0
+          timeout --signal=TERM --kill-after=2s 8s docker logs "$test_container" >"$work/rust.log" 2>&1
+          python3 scripts/georef-cli-oauth-driver.py check-log --file "$work/rust.log"
+          echo 'production_auth_succeeded'
+          echo 'mapping_matched'
+          echo 'authentication_state_preserved'
+          phase=negative_pkce
+          timeout --signal=TERM --kill-after=5s 65s \
+            python3 scripts/georef-cli-oauth-driver.py negative \
+              --fixture infra/keycloak/realm-bookflow-local.json \
+              >"$work/negative.log" 2>>"$work/diagnostics.err"
+          echo 'focused_oauth_scenarios_completed'
+      - name: Verify focused resource cleanup
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'status=$?; if [[ "$status" -ne 0 ]]; then echo "focused_oauth_failed phase=final_cleanup_verification exit=$status" >&2; fi' EXIT
+          docker info >/dev/null 2>&1 || { echo 'cleanup_inventory_unavailable' >&2; exit 1; }
+          base="bookflow-oauth-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          label="com.bookflow.oauth-run=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          containers="$(docker container ls -a --filter "label=$label" --format '{{.Names}}' 2>/dev/null)" || exit 1
+          networks="$(docker network ls --filter "label=$label" --format '{{.Name}}' 2>/dev/null)" || exit 1
+          volumes="$(docker volume ls --format '{{.Name}}' 2>/dev/null)" || exit 1
+          test -z "$containers" && test -z "$networks"
+          manifest="$RUNNER_TEMP/${base}.volumes"
+          test -f "$manifest" && test "$(stat -c %a "$manifest")" = 600
+          while IFS= read -r volume; do
+            if [[ -n "$volume" ]] && grep -Fxq -- "$volume" <<<"$volumes"; then exit 1; fi
+          done <"$manifest"
+          workspaces=("$RUNNER_TEMP/${base}."????????)
+          for path in "${workspaces[@]}"; do
+            if [[ -e "$path" ]]; then exit 1; fi
+          done
+          rm -- "$manifest"
+          test ! -e "$manifest"
+          echo 'cleanup_verified'
